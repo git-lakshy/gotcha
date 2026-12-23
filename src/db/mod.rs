@@ -274,6 +274,14 @@ impl Db {
         &self.owner.id
     }
 
+    /// Fails if the database cannot be read.
+    pub fn ping(&self) -> anyhow::Result<()> {
+        self.lock()
+            .query_row("SELECT 1 FROM reels LIMIT 1", [], |_| Ok(()))
+            .optional()?;
+        Ok(())
+    }
+
     pub fn get_reel(&self, id: i64) -> anyhow::Result<Option<Reel>> {
         load_reel(&self.lock(), id)
     }
@@ -290,11 +298,22 @@ impl Db {
     }
 
     pub fn by_category(&self, category: Category, limit: u32) -> anyhow::Result<Vec<Reel>> {
+        self.category_page(category, limit, 0)
+    }
+
+    /// Newest first, skipping the first `offset`.
+    pub fn category_page(
+        &self,
+        category: Category,
+        limit: u32,
+        offset: u32,
+    ) -> anyhow::Result<Vec<Reel>> {
         let conn = self.lock();
         let ids = query_ids(
             &conn,
-            "SELECT id FROM reels WHERE category = ?1 ORDER BY created_at DESC, id DESC LIMIT ?2",
-            params![category.as_str(), limit.min(MAX_LIMIT)],
+            "SELECT id FROM reels WHERE category = ?1
+              ORDER BY created_at DESC, id DESC LIMIT ?2 OFFSET ?3",
+            params![category.as_str(), limit.min(MAX_LIMIT), offset],
         )?;
         load_reels(&conn, &ids)
     }

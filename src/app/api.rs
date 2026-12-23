@@ -21,7 +21,7 @@ use crate::{
     types::{Category, Reel, truncate},
 };
 
-use super::{App, LIST_PAGE, commands::MAX_QUERY_BYTES, export, files, server::secrets_match};
+use super::{App, blocking, commands::MAX_QUERY_BYTES, export, files, server::secrets_match};
 
 const DEFAULT_LIMIT: u32 = 20;
 const MAX_LIMIT: u32 = 100;
@@ -73,9 +73,9 @@ impl From<JsonRejection> for ApiError {
     }
 }
 
-type ApiResult<T> = Result<T, ApiError>;
+pub(super) type ApiResult<T> = Result<T, ApiError>;
 type Params = Result<Query<Filter>, QueryRejection>;
-type Id = Result<Path<i64>, PathRejection>;
+pub(super) type Id = Result<Path<i64>, PathRejection>;
 
 #[derive(Debug, Default, Deserialize)]
 pub struct Filter {
@@ -143,53 +143,47 @@ async fn require_token(State(app): State<Arc<App>>, request: Request, next: Next
 async fn list(State(app): State<Arc<App>>, params: Params) -> ApiResult<Json<serde_json::Value>> {
     let Query(filter) = params?;
     let (limit, offset) = (filter.limit(), filter.offset.unwrap_or(0).min(MAX_OFFSET));
-    let reels: Vec<Reel> = match filter.category()? {
-        None => app.db.recent(limit, offset)?,
-        Some(category) => in_category(&app, category, limit, offset)?,
-    };
+    let category = filter.category()?;
+    let reels = blocking(&app, move |app| match category {
+        None => app.db.recent(limit, offset),
+        Some(category) => app.db.category_page(category, limit, offset),
+    })
+    .await?;
     Ok(Json(json!({ "reels": reels })))
-}
-
-/// A page of one category. The store has no offset for a category and caps how
-/// many it returns, so later pages are filtered from the full listing.
-fn in_category(app: &App, category: Category, limit: u32, offset: u32) -> ApiResult<Vec<Reel>> {
-    let (skip, take) = (offset as usize, limit as usize);
-    if offset + limit <= LIST_PAGE {
-        let prefix = app.db.by_category(category, offset + limit)?;
-        return Ok(prefix.into_iter().skip(skip).collect());
-    }
-    let mut found = Vec::new();
-    for start in (0u32..).step_by(LIST_PAGE as usize) {
-        let reels = app.db.recent(LIST_PAGE, start)?;
-        let count = reels.len();
-        found.extend(reels.into_iter().filter(|r| r.category == category));
-        if count < LIST_PAGE as usize || found.len() >= skip + take {
-            break;
-        }
-    }
-    Ok(found.into_iter().skip(skip).take(take).collect())
 }
 
 async fn search(State(app): State<Arc<App>>, params: Params) -> ApiResult<Json<serde_json::Value>> {
     let Query(filter) = params?;
     let category = filter.category()?;
+    let limit = filter.limit();
     let text = truncate(
         filter.q.as_deref().unwrap_or_default().trim(),
         MAX_QUERY_BYTES,
-    );
-    let reels = match (text.is_empty(), category) {
-        (true, None) => return Err(ApiError::BadRequest("give q or category")),
-        (true, Some(category)) => app.db.by_category(category, filter.limit())?,
-        (false, category) => app
-            .db
-            .search(&SearchQuery { text, category }, filter.limit())?,
-    };
+    )
+    .to_string();
+    if text.is_empty() && category.is_none() {
+        return Err(ApiError::BadRequest("give q or category"));
+    }
+    let reels: Vec<Reel> = blocking(&app, move |app| match category {
+        Some(category) if text.is_empty() => app.db.by_category(category, limit),
+        category => app.db.search(
+            &SearchQuery {
+                text: &text,
+                category,
+            },
+            limit,
+        ),
+    })
+    .await?;
     Ok(Json(json!({ "reels": reels })))
 }
 
 async fn show(State(app): State<Arc<App>>, id: Id) -> ApiResult<Json<Reel>> {
     let Path(id) = id?;
-    app.db.get_reel(id)?.map(Json).ok_or(ApiError::NotFound)
+    blocking(&app, move |app| app.db.get_reel(id))
+        .await?
+        .map(Json)
+        .ok_or(ApiError::NotFound)
 }
 
 #[derive(Deserialize)]
@@ -206,21 +200,25 @@ async fn recategorize(
     let Json(body) = body?;
     let category =
         Category::parse(&body.category).ok_or(ApiError::BadRequest("unknown category"))?;
-    if !app.db.set_category(id, category)? {
-        return Err(ApiError::NotFound);
-    }
-    app.db.get_reel(id)?.map(Json).ok_or(ApiError::NotFound)
+    blocking(&app, move |app| {
+        if !app.db.set_category(id, category)? {
+            return Ok(None);
+        }
+        app.db.get_reel(id)
+    })
+    .await?
+    .map(Json)
+    .ok_or(ApiError::NotFound)
 }
 
-async fn remove(State(app): State<Arc<App>>, id: Id) -> ApiResult<StatusCode> {
+pub(super) async fn remove(State(app): State<Arc<App>>, id: Id) -> ApiResult<StatusCode> {
     let Path(id) = id?;
-    let found = tokio::task::spawn_blocking(move || {
+    let found = blocking(&app, move |app| {
         let deleted = app.db.delete_reel(id)?;
         files::remove_deleted(&app.config.data_dir, &deleted);
-        anyhow::Ok(deleted.count > 0)
+        Ok(deleted.count > 0)
     })
-    .await
-    .map_err(anyhow::Error::new)??;
+    .await?;
     if !found {
         return Err(ApiError::NotFound);
     }
@@ -228,19 +226,26 @@ async fn remove(State(app): State<Arc<App>>, id: Id) -> ApiResult<StatusCode> {
 }
 
 async fn stats(State(app): State<Arc<App>>) -> ApiResult<Response> {
-    Ok(Json(app.db.stats()?).into_response())
+    Ok(Json(blocking(&app, |app| app.db.stats()).await?).into_response())
 }
 
 async fn geojson(State(app): State<Arc<App>>, params: Params) -> ApiResult<Response> {
     let Query(filter) = params?;
-    let places = app.db.map_places(filter.category()?)?;
-    let body = export::geojson(&places).to_string();
+    let category = filter.category()?;
+    let body = blocking(&app, move |app| {
+        Ok(export::geojson(&app.db.map_places(category)?).to_string())
+    })
+    .await?;
     Ok(([(header::CONTENT_TYPE, "application/geo+json")], body).into_response())
 }
 
 async fn kml(State(app): State<Arc<App>>, params: Params) -> ApiResult<Response> {
     let Query(filter) = params?;
-    let places = app.db.map_places(filter.category()?)?;
+    let category = filter.category()?;
+    let body = blocking(&app, move |app| {
+        Ok(export::kml(&app.db.map_places(category)?))
+    })
+    .await?;
     Ok((
         [
             (
@@ -252,7 +257,7 @@ async fn kml(State(app): State<Arc<App>>, params: Params) -> ApiResult<Response>
                 "attachment; filename=\"reels.kml\"",
             ),
         ],
-        export::kml(&places),
+        body,
     )
         .into_response())
 }

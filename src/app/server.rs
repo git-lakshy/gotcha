@@ -37,7 +37,7 @@ use tokio::{
 
 use crate::{instagram::verify_signature, types::now};
 
-use super::{App, api, bot, files};
+use super::{App, api, blocking, bot, files};
 
 pub const MAX_WEBHOOK_BYTES: usize = 256 * 1024;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
@@ -51,6 +51,8 @@ const WEBHOOK_TIMEOUT: Duration = Duration::from_secs(10);
 const HEADER_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_CONNECTIONS: usize = 512;
 const OTHER_CONCURRENCY: usize = 32;
+const HEALTH_CONCURRENCY: usize = 4;
+const HEALTH_TIMEOUT: Duration = Duration::from_secs(5);
 const MEDIA_STREAMS: usize = 8;
 const DRAIN_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -93,7 +95,6 @@ pub fn router(app: Arc<App>) -> Router {
         .layer(DefaultBodyLimit::max(MAX_WEBHOOK_BYTES));
     let streams = Arc::new(Semaphore::new(MEDIA_STREAMS));
     let other = Router::new()
-        .route("/health", get(|| async { "ok" }))
         .route(
             "/media/{id}",
             get(move |state, method, id, query| {
@@ -105,10 +106,28 @@ pub fn router(app: Arc<App>) -> Router {
             Gate::new(OTHER_CONCURRENCY, REQUEST_TIMEOUT),
             limit,
         ));
+    let probe = Router::new()
+        .route("/health", get(health))
+        .layer(middleware::from_fn_with_state(
+            Gate::new(HEALTH_CONCURRENCY, HEALTH_TIMEOUT),
+            limit,
+        ));
     webhook
         .merge(other)
+        .merge(probe)
         .layer(middleware::map_response(security_headers))
         .with_state(app)
+}
+
+/// Healthy only while the database can be read.
+async fn health(State(app): State<Arc<App>>) -> Response {
+    match blocking(&app, |app| app.db.ping()).await {
+        Ok(()) => "ok".into_response(),
+        Err(e) => {
+            tracing::error!(error = %app.redact(format!("{e:#}")), "health check failed");
+            StatusCode::SERVICE_UNAVAILABLE.into_response()
+        }
+    }
 }
 
 /// How many requests may be in progress, and for how long.
@@ -142,6 +161,8 @@ async fn security_headers(mut response: Response) -> Response {
         (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
         (header::CACHE_CONTROL, "no-store"),
         (header::REFERRER_POLICY, "no-referrer"),
+        // Browsers ignore this over plain HTTP, so local use is unaffected.
+        (header::STRICT_TRANSPORT_SECURITY, "max-age=31536000"),
         (
             header::CONTENT_SECURITY_POLICY,
             "default-src 'none'; frame-ancestors 'none'",
@@ -263,7 +284,7 @@ async fn media(
         return StatusCode::FORBIDDEN.into_response();
     }
 
-    let recorded = match app.db.get_reel(id) {
+    let recorded = match blocking(&app, move |app| app.db.get_reel(id)).await {
         Ok(reel) => reel.and_then(|r| r.video_path),
         Err(e) => {
             tracing::error!(error = %app.redact(format!("{e:#}")), "could not look up media");
