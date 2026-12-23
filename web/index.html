@@ -10,17 +10,19 @@
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Figtree:wght@400..700&amp;family=League+Spartan:wght@800&amp;display=swap">
 <link rel="stylesheet" href="assets/site.css">
 <script defer src="assets/map.js"></script>
+<script defer src="assets/scenes.js"></script>
+<script defer src="assets/field.js"></script>
 <script defer src="assets/landing.js"></script>
 </head>
 <body>
 <canvas class="field" aria-hidden="true"></canvas>
+<div class="tags" aria-hidden="true"></div>
 <header class="bar">
   <a class="mark" href="#top" aria-label="gotcha, back to the top">gotcha</a>
-  <span class="sample meta">Sample data</span>
   <nav aria-label="Sections">
-    <a href="#how">How it works</a>
+    <a href="#falls">How it works</a>
     <a href="#food">Food spots</a>
-    <a href="#gem">Weekends</a>
+    <a href="#sunrise">Weekends</a>
   </nav>
   <a class="btn btn--quiet" href="#top" data-ask>Ask us</a>
 </header>
@@ -37,22 +39,22 @@
       <ul class="found"></ul>
     </div></div>
   </section>
-  <section class="scene" id="how" data-scene="share" data-nav="how">
+  <section class="scene scene--two" id="falls" data-scene="falls-reel falls" data-nav="falls">
     <div class="pin"><div class="copy">
-      <h2>Buried in the group chat?</h2>
-      <p>Forward the good ones to us before they sink.</p>
+      <h2>The waterfall you scrolled past</h2>
+      <p>Forward the reel to us before the group chat buries it.</p>
     </div></div>
   </section>
-  <section class="scene" id="read" data-scene="read" data-nav="how">
+  <section class="scene scene--two" id="momo" data-scene="momo-reel momo" data-nav="falls">
     <div class="pin"><div class="copy">
-      <h2>We take each reel apart</h2>
-      <p>Frames, caption, your note, and the speech when voice is switched on.</p>
+      <h2>The momos everyone swore by</h2>
+      <p>We watch it, read the caption and note the place.</p>
     </div></div>
   </section>
-  <section class="scene" id="filed" data-scene="file" data-nav="how">
+  <section class="scene scene--two" id="sunrise" data-scene="sun-reel sunrise" data-nav="sunrise">
     <div class="pin"><div class="copy">
-      <h2>Food here, treks there</h2>
-      <p>Eight shelves, filled for you. Move one with a short message.</p>
+      <h2>A hidden gem for Saturday</h2>
+      <p>That quiet hill you saved in October? Ask for “weekend”.</p>
     </div></div>
   </section>
   <section class="scene" id="food" data-scene="food" data-nav="food">
@@ -61,15 +63,15 @@
       <p>Ask for food spots in Bengaluru and get the five newest you kept.</p>
     </div></div>
   </section>
-  <section class="scene" id="gem" data-scene="gem" data-nav="gem">
+  <section class="scene" id="gem" data-scene="gem" data-nav="sunrise">
     <div class="pin"><div class="copy">
-      <h2>A hidden gem for Saturday</h2>
-      <p>That quiet hill you saved in October? Ask for “weekend”.</p>
+      <h2>North of town, already pinned</h2>
+      <p>Your quiet hill is on the map, ready when Saturday is.</p>
     </div></div>
   </section>
-  <section class="library" id="library" data-scene="gem">
+  <section class="library" id="library">
     <h2>Everything you kept</h2>
-    <ul class="reels">
+    <ul class="kept">
       <li data-cat="food" data-month="5" data-words="breakfast bengaluru bangalore" data-place="Basavanagudi" data-lat="12.942" data-lon="77.575"><span class="title">Butter dosa worth the queue</span><span class="meta">Basavanagudi, 22 December</span></li>
       <li data-cat="fitness" data-month="5" data-words="legs"><span class="title">Stair workout without equipment</span><span class="meta">Fitness, 19 December</span></li>
       <li data-cat="food" data-month="5" data-words="cafe bengaluru bangalore" data-place="Malleshwaram" data-lat="13.003" data-lon="77.571"><span class="title">Filter coffee standing up</span><span class="meta">Malleshwaram, 15 December</span></li>
@@ -106,13 +108,13 @@
     </ul>
     <div class="more"><button type="button" class="btn btn--quiet show-all">Show all 33</button></div>
   </section>
-  <section class="pile-track" id="kept" data-scene="pile">
+  <section class="pile-track" id="pile" data-scene="pile">
     <div class="pile">
       <p class="when">By December 2026</p>
       <h2 class="count">33 reels kept</h2>
       <p>None of them scrolled away.</p>
       <a class="btn" href="#top" data-ask>Ask us</a>
-      <p class="source meta">Sample data on a rough map, not your reels.<br>Each small reel is one save. A red head means it has a place.</p>
+      <p class="source meta">Example reels on a rough map.<br>Each cluster is one save. A red centre means it has a place.</p>
     </div>
   </section>
 </main>

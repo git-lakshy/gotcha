@@ -1,20 +1,18 @@
-/* One field of dots, one shape per section: the reel, from the feed that loses it
-   to the pile that keeps it. The page reads without this script. */
+/* The story: which shape the dots should be, and when. Shapes come from
+   scenes.js and the maps, the drawing from field.js. The page reads without any
+   of it. */
 (() => {
+  const S = GotchaScenes;
   const canvas = document.querySelector('canvas.field');
-  const ctx = canvas.getContext('2d');
-  if (!ctx) return;
+  const tags = document.querySelector('.tags');
+  const still = matchMedia('(prefers-reduced-motion: reduce)');
   const style = getComputedStyle(document.documentElement);
   const token = (name) => style.getPropertyValue(name).trim();
-  const BLUE = token('--color-accent'), INK = token('--color-ink'), WHITE = token('--color-accent-ink');
-  const PIN = token('--color-pin'), STEM = token('--color-stem'), MUTED = token('--color-muted');
-  const SANS = token('--font-body'), DISPLAY = token('--font-display');
-  const still = matchMedia('(prefers-reduced-motion: reduce)');
+  const DISPLAY = token('--font-display'), BODY = token('--font-body');
   const clamp = (v) => Math.min(1, Math.max(0, v));
-  const ease = (t) => (t < 0.5 ? 4 * t * t * t : 1 - (-2 * t + 2) ** 3 / 2);
 
-  /* ---------- the sample library, read from the page ---------- */
-  const reels = [...document.querySelectorAll('.reels li')].map((li) => ({
+  /* ---------- the kept reels, read from the page ---------- */
+  const reels = [...document.querySelectorAll('.kept li')].map((li) => ({
     title: li.querySelector('.title').textContent,
     meta: li.querySelector('.meta').textContent,
     cat: li.dataset.cat, month: +li.dataset.month, place: li.dataset.place || '',
@@ -23,405 +21,365 @@
   })).reverse(); // oldest first, the order they were saved
   const CATS = ['food', 'travel', 'shopping', 'fitness', 'tech', 'learning', 'entertainment', 'other'];
   const MONTHS = ['July', 'August', 'September', 'October', 'November', 'December'];
-  const fiveFood = reels.filter((r) => r.cat === 'food' && r.place).slice(-5).reverse();
+  const newestFood = reels.filter((r) => r.cat === 'food' && r.place).slice(-5).reverse();
   const GEM = { place: 'Makalidurga', lat: 13.43, lon: 77.507 };
+  const CAPTIONS = { waterfall: 'go when it rains', momo: 'these momos, trust me', sunrise: '4 am start, worth it' };
 
-  let seed = 7;
-  const rand = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+  const NAMES = ['feed', 'falls-reel', 'falls', 'momo-reel', 'momo', 'sun-reel', 'sunrise', 'food', 'gem', 'pile', 'ask-a', 'ask-b'];
+  const SLOT = Object.fromEntries(NAMES.map((n, i) => [n, i]));
 
-  let W = 0, H = 0, N = 0, stage, x, y, a, hue, fx, fy, fa, s1, s2;
-  let shapes = {}, labels = {}, pins = {}, frames = [], pile, feedPeriod = 1;
-  let scene = 'feed', asked = null, began = 0, clock = 0, last = 0, progress = 0, covered = false;
-  let paused = still.matches, running = false;
-  const calm = () => still.matches && paused; // reduced motion, and Play not pressed
-  const pointer = { x: -999, y: -999 };
+  /* ---------- state ---------- */
+  let W = 0, H = 0, N = 0, dpr = 1, narrow = false, stage, field = null;
+  let built = [], marks = [], places = {}, pile = [];
+  let from = 0, to = 0, mix = 1, time = 2, progress = 0, poured = 0;
+  let asked = null, askSlot = SLOT['ask-a'], covered = false;
+  let paused = still.matches, running = false, last = 0, slow = 0;
+  const pointer = { x: -999, y: -999, strength: 0, tx: -999, ty: -999, on: 0 };
 
-  /* ---------- shapes: draw, then put dots where the drawing is ---------- */
-  const off = document.createElement('canvas');
-  const pen = off.getContext('2d', { willReadFrequently: true });
+  /* ---------- the room the pictures have ---------- */
+  const fit = () => {
+    const k = Math.min(stage.w / 104, stage.h / 128);
+    return { k, x: stage.x + (stage.w - 100 * k) / 2, y: stage.y + (stage.h - 126 * k) / 2 };
+  };
+  const reelBox = () => {
+    let h = stage.h * 0.94, w = h * 0.56;
+    if (w > stage.w * 0.86) { w = stage.w * 0.86; h = w / 0.56; }
+    return { x: stage.x + (stage.w - w) / 2, y: stage.y + (stage.h - h) / 2, w, h };
+  };
+  const inside = (f) => ({ k: (f.w * 0.79) / 100, x: f.x + f.w * 0.045, y: f.y + f.h * 0.13 });
+  const around = () => ({ x: stage.x - 24, y: stage.y - 24, w: stage.w + 48, h: stage.h + 48 });
 
-  /** Returns [x, y, alpha, isBlue] for every dot. */
-  function sample(draw) {
-    const { w, h } = stage;
-    off.width = Math.ceil(w);
-    off.height = Math.ceil(Math.max(h, draw.height || h));
-    pen.clearRect(0, 0, off.width, off.height);
-    pen.fillStyle = pen.strokeStyle = BLUE;
-    pen.lineWidth = 3;
-    draw(pen);
-    const px = pen.getImageData(0, 0, off.width, off.height).data;
-    const cells = [], sums = [];
-    let total = 0;
-    for (let j = 0; j < off.height; j += 2) for (let i = 0; i < off.width; i += 2) {
-      const at = (j * off.width + i) * 4, v = px[at + 3] / 255;
-      if (v > 0.04) { total += v; cells.push(i, j, v, px[at + 2] > 150 ? 1 : 0); sums.push(total); }
+  /* ---------- shapes ---------- */
+  const framed = () => Math.round(N * 0.22);
+
+  function placeDots(name) {
+    if (!places[name]) {
+      S.reseed(31 + name.length);
+      const at = fit();
+      places[name] = { at, dots: S.stipple(S.place(S.PLACES[name](), at.x, at.y, at.k), N - framed(), around()) };
     }
-    const out = new Float32Array(N * 4);
-    for (let k = 0; k < N && sums.length; k++) {
-      const want = ((k + rand()) / N) * total; // evenly through the drawing
-      let lo = 0, hi = sums.length - 1;
-      while (lo < hi) { const mid = (lo + hi) >> 1; if (sums[mid] < want) lo = mid + 1; else hi = mid; }
-      out[k * 4] = cells[lo * 4] + rand() * 2 + stage.x;
-      out[k * 4 + 1] = cells[lo * 4 + 1] + rand() * 2 + stage.y;
-      out[k * 4 + 2] = 0.4 + 0.6 * cells[lo * 4 + 2];
-      out[k * 4 + 3] = cells[lo * 4 + 3];
+    return places[name];
+  }
+
+  const open = (name) => ({ dots: placeDots(name).dots.concat(S.dust(framed(), around())) });
+
+  /** The same dots as the open place, gathered inside a reel. */
+  function inReel(name) {
+    const { at, dots } = placeDots(name);
+    const f = reelBox();
+    const captions = [
+      { cls: 'caption', text: 'from the group chat', x: f.x + f.w * 0.19, y: f.y + f.h * 0.875 - 10 },
+      { cls: 'caption quiet', text: CAPTIONS[name], x: f.x + f.w * 0.07, y: f.y + f.h * 0.955 - 23 },
+    ];
+    return { dots: S.shrink(dots, at, inside(f)).concat(S.stipple(S.frame(f), framed(), around())), tags: captions };
+  }
+
+  /** Columns of small reels, each with a place in it, forever rising. */
+  function feed() {
+    const cols = stage.w < 520 ? 2 : 3, gap = 22;
+    const fw = Math.min(stage.w / (cols + 0.45), 196), fh = fw * 1.62;
+    const apart = Math.min((stage.w - cols * fw) / (cols - 1), 44);
+    const left = stage.x + (stage.w - cols * fw - (cols - 1) * apart) / 2;
+    const each = Math.ceil(stage.h / (fh + gap)) + 1, period = each * (fh + gap);
+    const names = Object.keys(S.PLACES);
+    const mini = [];
+    for (let c = 0; c < cols; c++) for (let r = 0; r < each; r++) {
+      const x = left + c * (fw + apart);
+      const at = (r * (fh + gap) + c * fh * 0.37) % period;
+      // A reel that runs off the end of the loop is drawn again at its start.
+      for (const y of at + fh > period ? [stage.y + at, stage.y + at - period] : [stage.y + at]) {
+        mini.push({ x, y, layers: S.place(S.PLACES[names[(c + r * 2) % names.length]](), x + fw * 0.06, y + fh * 0.08, (fw * 0.88) / 100) });
+      }
     }
-    for (let k = N - 1; k > 0; k--) { // shuffle, so neighbours scatter while travelling
-      const j = Math.floor(rand() * (k + 1));
-      for (let c = 0; c < 4; c++) { const t = out[k * 4 + c]; out[k * 4 + c] = out[j * 4 + c]; out[j * 4 + c] = t; }
+    const paint = (dark) => (g) => {
+      for (const m of mini) {
+        g.save();
+        if (!dark) { g.lineWidth = 2.6; g.beginPath(); g.roundRect(m.x, m.y, fw, fh, fw * 0.09); g.stroke(); }
+        for (const l of m.layers) if ((l.color === S.INK || l.color === S.BLACK) === dark) { g.save(); l.draw(g); g.restore(); }
+        if (dark) {
+          g.beginPath(); g.arc(m.x + fw * 0.13, m.y + fh * 0.9, fw * 0.05, 0, 7); g.fill();
+          g.fillRect(m.x + fw * 0.23, m.y + fh * 0.885, fw * 0.4, 3);
+          g.fillRect(m.x + fw * 0.08, m.y + fh * 0.945, fw * 0.55, 3);
+        }
+        g.restore();
+      }
+    };
+    S.reseed(3);
+    const bounds = { x: stage.x - 8, y: stage.y, w: stage.w + 16, h: period };
+    const motion = { kind: S.FEED, p: stage.y, q: period, size: 1.6 };
+    return { dots: S.stipple([{ ...motion, color: S.BLUE, draw: paint(false) }, { ...motion, color: S.INK, weight: 1.15, draw: paint(true) }], N, bounds) };
+  }
+
+  /* ---------- maps ---------- */
+  const measure = document.createElement('canvas').getContext('2d');
+
+  /** Names beside pins, each where there is room, then area names in what is left. */
+  function name(pins, others) {
+    const taken = [], out = [];
+    const free = (b) => b[0] >= 4 && b[2] <= W - 4 && !taken.some((t) => b[0] < t[2] && b[2] > t[0] && b[1] < t[3] && b[3] > t[1]);
+    for (const p of pins) taken.push([p.x - 10 * p.size, p.y - 35 * p.size, p.x + 10 * p.size, p.y + 2]);
+    measure.font = `600 15px ${BODY}`;
+    for (const p of pins) {
+      const wide = measure.measureText(p.name).width + 4, s = p.size;
+      const spots = [[p.x + 13 * s, p.y - 34 * s], [p.x - 13 * s - wide, p.y - 34 * s], [p.x - wide / 2, p.y + 6], [p.x - wide / 2, p.y - 36 * s - 20]];
+      const box = ([x, y]) => [x, y, x + wide, y + 20];
+      const at = spots.find((spot) => free(box(spot))) || spots[0];
+      taken.push(box(at));
+      out.push({ cls: 'spot', text: p.name, x: at[0], y: at[1] });
+    }
+    measure.font = `14px ${BODY}`;
+    for (const [text, x, y] of others) {
+      const box = [x, y - 9, x + measure.measureText(text).width, y + 9];
+      if (free(box)) { taken.push(box); out.push({ cls: 'area', text, x, y: y - 9 }); }
     }
     return out;
   }
 
-  /** A reel as a phone shows it: play in the middle, actions up the side, who and what below. */
-  function reel(g, px, py, w, h, strength = 1) {
-    g.save();
-    g.beginPath(); g.roundRect(px, py, w, h, Math.max(3, w * 0.09));
-    g.globalAlpha = 0.05 * strength; g.fill();
-    g.globalAlpha = strength; g.lineWidth = 7; g.stroke();
-    g.globalAlpha = strength;
-    g.fillStyle = g.strokeStyle = INK;
-    const cx = px + w * 0.46, cy = py + h * 0.42, t = w * 0.16;
-    g.beginPath(); g.moveTo(cx - t * 0.7, cy - t); g.lineTo(cx + t, cy); g.lineTo(cx - t * 0.7, cy + t); g.fill();
-    const rx = px + w * 0.84, r = w * 0.065;
-    if (w < 60) {
-      for (let i = 0; i < 3; i++) { g.beginPath(); g.arc(rx, py + h * (0.56 + i * 0.13), r, 0, 7); g.fill(); }
-    } else {
-      const heart = py + h * 0.52;
-      g.beginPath(); g.moveTo(rx, heart + r * 1.2);
-      g.bezierCurveTo(rx - r * 2.2, heart - r * 0.4, rx - r * 0.8, heart - r * 1.7, rx, heart - r * 0.4);
-      g.bezierCurveTo(rx + r * 0.8, heart - r * 1.7, rx + r * 2.2, heart - r * 0.4, rx, heart + r * 1.2); g.fill();
-      g.lineWidth = Math.max(2.5, w * 0.022);
-      g.beginPath(); g.arc(rx, py + h * 0.63, r, 0, 7); g.stroke();
-      g.beginPath(); g.moveTo(rx - r, py + h * 0.73); g.lineTo(rx + r * 1.1, py + h * 0.715); g.lineTo(rx, py + h * 0.765); g.closePath(); g.stroke();
-      g.beginPath(); g.arc(px + w * 0.15, py + h * 0.83, w * 0.07, 0, 7); g.fill();
-      g.fillRect(px + w * 0.27, py + h * 0.815, w * 0.32, h * 0.022);
-      g.fillRect(px + w * 0.09, py + h * 0.885, w * 0.56, h * 0.018);
-      g.fillRect(px + w * 0.09, py + h * 0.925, w * 0.4, h * 0.018);
-    }
-    g.restore();
-  }
+  /** A faint grain that fades out from a centre: the ground the roads lie on. */
+  const ground = (x, y, r, count) => ({ count, alpha: 0.42, size: 1.3, draw: (g) => {
+    const fade = g.createRadialGradient(x, y, 0, x, y, r);
+    fade.addColorStop(0, S.mask(0.8)); fade.addColorStop(0.6, S.mask(0.5)); fade.addColorStop(1, S.mask(0));
+    g.fillStyle = fade; g.beginPath(); g.arc(x, y, r, 0, 7); g.fill();
+  } });
 
-  function mapScene(view) {
-    const box = view === 'city' ? GotchaMap.CITY : GotchaMap.REGION;
-    const at = GotchaMap.project(box, stage.w, stage.h);
-    return { at, dots: sample((g) => {
-      GotchaMap.base(g, at, view);
-      if (view === 'region') {
-        g.globalAlpha = 1; g.fillStyle = INK;
-        for (const [, lon, lat] of GotchaMap.outings) { g.beginPath(); g.arc(at.x(lon), at.y(lat), 5, 0, 7); g.fill(); }
-      }
-    }) };
-  }
-
-  /** Pins and names for some places on the city map, one pin per area. */
-  function spots(at, list) {
+  function cityMap(list) {
+    const at = GotchaMap.project(GotchaMap.CITY, stage.w, stage.h);
     const seen = new Map();
-    for (const r of list) if (r.place && !seen.has(r.place) && GotchaMap.inside(r, GotchaMap.CITY)) seen.set(r.place, { x: at.x(r.lon), y: at.y(r.lat), name: r.place });
-    const names = GotchaMap.areas.filter(([name]) => !seen.has(name)).map(([name, lon, lat]) => [name, at.x(lon), at.y(lat)]);
-    return { pins: [...seen.values()], names };
+    for (const r of list) if (r.place && !seen.has(r.place) && GotchaMap.inside(r, GotchaMap.CITY)) seen.set(r.place, { x: stage.x + at.x(r.lon), y: stage.y + at.y(r.lat), name: r.place, size: narrow ? 0.85 : 1.15 });
+    const pins = [...seen.values()];
+    S.reseed(23);
+    const each = narrow ? 170 : 330;
+    const pinDots = pins.flatMap((p, i) => S.pin(p.x, p.y, p.size, i * 1.3, each));
+    const layer = (part, extra) => ({ ...extra, draw: (g) => { g.translate(stage.x, stage.y); GotchaMap.base(g, at, 'city', part); } });
+    const cx = stage.x + at.x(77.59), cy = stage.y + at.y(12.975);
+    const room = N - pinDots.length, few = narrow ? 0.55 : 1;
+    const dots = S.stipple([
+      ground(cx, cy, Math.min(stage.w, stage.h) * 0.56, Math.round(9000 * few)),
+      layer('lines', { kind: S.ROAD, p: cx, q: cy, size: 1.7, count: Math.round(13000 * few) }),
+      layer('water', { kind: S.WATER, count: Math.round(2600 * few) }),
+      layer('parks', { alpha: 0.6, count: Math.round(1600 * few) }),
+    ], room, around()).concat(pinDots);
+    const others = GotchaMap.areas.filter(([n]) => !seen.has(n)).map(([n, lon, lat]) => [n, stage.x + at.x(lon), stage.y + at.y(lat)]);
+    return { dots, tags: name(pins, others) };
   }
 
-  // Four chat bubbles with 10px between them, under a line of label.
-  const chatRow = (w, h) => Math.min((h - 56) / 4, w * 0.42);
-  const chatTop = (h, row) => 26 + (h - 26 - row * 4 - 30) / 2;
-
-  function build() {
-    seed = 7;
-    const { w, h } = stage;
-    shapes = {}; labels = {}; pins = {};
-
-    const fw = Math.min(w / 3.4, 190), fh = fw * 1.72, gap = 22, cols = 3;
-    const each = Math.ceil(h / (fh + gap)) + 1;
-    feedPeriod = each * (fh + gap);
-    const feed = (g) => {
-      for (let c = 0; c < cols; c++) for (let r = 0; r < each; r++)
-        reel(g, c * (w - fw) / (cols - 1), (r * (fh + gap) + c * (fh * 0.37)) % (feedPeriod - fh), fw, fh);
-    };
-    feed.height = feedPeriod;
-    shapes.feed = sample(feed);
-
-    // The group chat on the left, one reel forwarded to us on the right.
-    shapes.share = sample((g) => {
-      const bh = chatRow(w, h), bw = bh * 0.82;
-      const top = chatTop(h, bh);
-      for (let i = 0; i < 4; i++) {
-        const py = top + i * (bh + 10), strength = i === 2 ? 1 : 0.35;
-        g.save(); g.globalAlpha = strength; g.lineWidth = 2.5;
-        g.fillStyle = g.strokeStyle = i === 2 ? BLUE : INK;
-        g.beginPath(); g.arc(9, py + bh - 14, 8, 0, 7); g.fill();
-        g.beginPath(); g.roundRect(24, py, bw + 20, bh, 18); g.stroke();
-        g.restore();
-        reel(g, 34, py + 7, bw, bh - 14, strength);
-      }
-      const big = Math.min(w * 0.4, h * 0.34), bx = w - big - 2, by = (h - big * 1.72) / 2;
-      reel(g, bx, by, big, big * 1.72);
-      const from = 24 + bw + 30, mid = top + 2 * (bh + 10) + bh / 2;
-      g.save(); g.setLineDash([3, 10]); g.lineWidth = 4;
-      g.beginPath(); g.moveTo(from, mid); g.quadraticCurveTo((from + bx) / 2, mid + 30, bx - 14, h / 2); g.stroke();
-      g.restore();
-      g.beginPath(); g.moveTo(bx - 6, h / 2); g.lineTo(bx - 22, h / 2 - 5); g.lineTo(bx - 17, h / 2 + 13); g.fill();
-    });
-    labels.share = [['your group chat', 24, chatTop(h, chatRow(w, h)) - 10]];
-
-    shapes.read = sample((g) => {
-      const sw = w / 5, sh = sw * 1.4, amp = Math.min(h * 0.11, 70), under = 2 * sh + 18;
-      const top = Math.max(0, (h - (under + amp + 160)) / 2);
-      for (let i = 0; i < 8; i++) reel(g, (i % 4) * (w / 4) + 6, top + Math.floor(i / 4) * (sh + 14) + 4, sw, sh);
-      const wave = top + under + 56 + amp / 2, caption = wave + amp / 2 + 30;
-      for (let i = 0; i < 64; i++) { const t = 6 + Math.abs(Math.sin(i * 0.7) * Math.sin(i * 0.23)) * amp; g.fillRect(6 + i * (w / 66), wave - t / 2, 4, t); }
-      for (let i = 0; i < 3; i++) g.fillRect(6, caption + 16 + i * 20, w * [0.82, 0.64, 0.4][i], 6);
-      labels.read = [['8 frames', 6, top + under + 16], ['sound', 6, top + under + 46], ['caption and your note', 6, caption]];
-    });
-
-    labels.file = [];
-    shapes.file = sample((g) => {
-      const rowH = h / 8;
-      const most = Math.max(...CATS.map((c) => reels.filter((v) => v.cat === c).length));
-      CATS.forEach((cat, r) => {
-        const n = reels.filter((v) => v.cat === cat).length;
-        const base = (r + 1) * rowH - 6;
-        g.fillStyle = BLUE; g.globalAlpha = 0.55; g.fillRect(0, base, w, 1.5);
-        g.globalAlpha = 1;
-        const size = Math.min(rowH * 0.72, (w * 0.64) / (most * 0.66));
-        for (let i = 0; i < n; i++) reel(g, w * 0.36 + i * size * 0.66, base - size - 3, size * 0.55, size);
-        labels.file.push([`${cat}  ${n}`, 0, base - 8]);
-      });
-    });
-
-    const city = mapScene('city');
-    shapes.food = city.dots;
-    const food = spots(city.at, fiveFood);
-    pins.food = food.pins; labels.food = food.names;
-
-    const region = mapScene('region');
-    shapes.gem = region.dots;
-    pins.gem = [{ x: region.at.x(GEM.lon), y: region.at.y(GEM.lat), name: GEM.place, big: true }];
-    labels.gem = [['Bengaluru', region.at.x(77.57), region.at.y(12.97)], ...GotchaMap.outings.map(([name, lon, lat]) => [name, region.at.x(lon) + 9, region.at.y(lat) + 4])];
-
-    if (asked) answer(asked);
-    buildPile();
+  function gemMap() {
+    const at = GotchaMap.project(GotchaMap.REGION, stage.w, stage.h);
+    const gem = { x: stage.x + at.x(GEM.lon), y: stage.y + at.y(GEM.lat), name: GEM.place, size: narrow ? 1.25 : 1.7 };
+    S.reseed(29);
+    const ring = S.stipple([{ color: S.RED, kind: S.RING, p: gem.x, q: gem.y, alpha: 0.85, draw: (g) => { g.lineWidth = 2.5; g.beginPath(); g.ellipse(gem.x, gem.y, 20, 9, 0, 0, 7); g.stroke(); } }], 260, around());
+    const pinDots = S.pin(gem.x, gem.y, gem.size, 0, 620);
+    const outings = GotchaMap.outings.map(([n, lon, lat]) => [n, stage.x + at.x(lon), stage.y + at.y(lat)]);
+    const cx = stage.x + at.x(77.59), cy = stage.y + at.y(12.975), few = narrow ? 0.55 : 1;
+    const lines = { kind: S.ROAD, p: cx, q: cy, size: 1.7, count: Math.round(9000 * few), draw: (g) => { g.translate(stage.x, stage.y); GotchaMap.base(g, at, 'region', 'lines'); } };
+    // The other places for a weekend, each a small round knot of dots.
+    const spots = outings.flatMap(([, x, y]) => Array.from({ length: 46 }, (_, i) => {
+      const r = 5.5 * Math.sqrt((i + 0.5) / 46), a = i * 2.39996;
+      return [x + Math.cos(a) * r, y + Math.sin(a) * r, S.INK, 1, S.STILL, 0, 0, 1.6];
+    }));
+    const dots = S.stipple([ground(cx, cy, Math.min(stage.w, stage.h) * 0.5, Math.round(7000 * few)), lines], N - ring.length - pinDots.length - spots.length, around()).concat(spots, ring, pinDots);
+    const others = [['Bengaluru', stage.x + at.x(77.555), stage.y + at.y(12.97)], ...outings.map(([n, x, y]) => [n, x + 11, y])];
+    return { dots, tags: name([gem], others) };
   }
 
-  /** What a search looks like: pins when the matches have places, else the word itself. */
+  /** What a search looks like: pins when the matches have places, else the word. */
   function answer(hit) {
-    const { w, h } = stage;
-    const city = mapScene('city');
-    const found = spots(city.at, hit.reels);
-    if (found.pins.length) {
-      shapes.asked = city.dots; pins.asked = found.pins; labels.asked = found.names;
-      return;
-    }
-    pins.asked = []; labels.asked = [];
-    shapes.asked = sample((g) => {
+    if (hit.reels.some((r) => r.place && GotchaMap.inside(r, GotchaMap.CITY))) return cityMap(hit.reels);
+    S.reseed(37);
+    const word = { count: Math.round(N * 0.3), size: 1.8, draw: (g) => {
       g.textAlign = 'center'; g.textBaseline = 'middle';
-      let size = h * 0.3;
+      let size = stage.h * 0.3;
       g.font = `800 ${size}px ${DISPLAY}`;
-      size *= Math.min(1, (w * 0.94) / g.measureText(hit.word).width);
+      size *= Math.min(1, (stage.w * 0.94) / g.measureText(hit.word).width);
       g.font = `800 ${size}px ${DISPLAY}`;
-      g.fillText(hit.word, w / 2, h / 2);
-    });
+      g.fillText(hit.word, stage.x + stage.w / 2, stage.y + stage.h / 2);
+    } };
+    return { dots: S.stipple([word], N, around()) };
   }
 
-  /* ---------- the pile: one small reel per save, stacked by month ---------- */
-  function buildPile() {
-    const narrow = W < 900;
+  /* ---------- the pile: a cluster of dots per save, stacked by month ---------- */
+  function heap() {
     const left = narrow ? 14 : W * 0.34, width = W - left - (narrow ? 14 : 60);
     const base = H - 74, col = width / MONTHS.length, across = narrow ? 1 : 2;
     const nav = document.querySelector('.bar').offsetHeight, words = document.querySelector('.source');
-    const room = base - nav - (narrow ? words.offsetTop + words.offsetHeight + 56 : 190);
+    const room = base - nav - (narrow ? words.offsetTop + words.offsetHeight + 56 : 180);
     const rows = Math.max(1, ...MONTHS.map((_, m) => Math.ceil(reels.filter((r) => r.month === m).length / across)));
-    const fw = Math.max(10, Math.min(col * (narrow ? 0.6 : 0.38), 60, (room / rows - 6) / 1.65)), fh = fw * 1.65;
+    const size = Math.max(9, Math.min(col * (narrow ? 0.62 : 0.4), 58, room / rows - 6));
     const fill = MONTHS.map(() => 0);
-    frames = reels.map((r) => {
+    pile = reels.map((r) => {
       const i = fill[r.month]++;
-      return { r, x: left + r.month * col + (col - across * (fw + 6) + 6) / 2 + (i % across) * (fw + 6), y: base - (Math.floor(i / across) + 1) * (fh + 6), w: fw, h: fh };
+      return { r, x: left + r.month * col + (col - across * (size + 8) + 8) / 2 + (i % across) * (size + 8) + size / 2, y: base - Math.floor(i / across) * (size + 8) - size / 2, rad: size / 2 };
     });
-    const per = Math.floor(N / Math.max(1, frames.length));
-    pile = new Float32Array(N * 4); // x, y, alpha, which frame
-    for (let k = 0; k < N; k++) {
-      const i = Math.floor(k / per), f = frames[i];
-      if (!f) continue;
-      const j = k % per;
-      let px = rand() * f.w, py = rand() * f.h, strength = 0.35;
-      if (j < per * 0.6) { // outline
-        strength = 0.95;
-        if (rand() < f.w / (f.w + f.h)) py = rand() < 0.5 ? 0 : f.h; else px = rand() < 0.5 ? 0 : f.w;
-      } else if (j < per * 0.82) { // play triangle
-        strength = 1;
-        const u = rand(), v = rand() * (1 - u);
-        px = f.w * (0.34 + 0.38 * v); py = f.h * 0.5 + f.w * 0.22 * (2 * u + v - 1);
+    S.reseed(43);
+    const dots = [];
+    pile.forEach((d, order) => {
+      // Enough for grain; more would close up into a flat disc.
+      const each = Math.min(Math.floor(N / pile.length), Math.round(d.rad * d.rad * 0.7));
+      for (let i = 0; i < each; i++) {
+        const r = Math.sqrt((i + 0.5) / each), a = i * 2.39996;
+        const core = d.r.place && r < 0.36;
+        const jx = (S.rand() - 0.5) * 2.4, jy = (S.rand() - 0.5) * 2.4;
+        dots.push([d.x + Math.cos(a) * r * d.rad + jx, d.y + Math.sin(a) * r * d.rad + jy, core ? S.RED : S.WHITE, core ? 1 : 0.25 + 0.75 * r * r * r, S.PILE, order, 0, core ? 2.2 : 1.2 + S.rand()]);
       }
-      pile.set([f.x + px, f.y + py, strength, i], k * 4);
-    }
-    Object.assign(pile, { base, left, col, tall: Math.max(...fill.map((n) => Math.ceil(n / across))) * (fh + 6) });
+    });
+    while (dots.length < N) dots.push([left, base, S.WHITE, 0, S.STILL, 0, 0, 1]);
+
+    const out = MONTHS.map((m, i) => ({ cls: 'month', text: narrow ? m.slice(0, 3) : m, x: left + i * col + col / 2, y: base + 10 }));
+    const pinned = pile.findIndex((d) => d.r.place), latest = [pile.length - 1, 'Latest'];
+    const landmarks = pinned === 0 ? [[0, 'First save and first pin'], latest] : [[0, 'First save'], [pinned, 'First pin'], latest];
+    const top = base - Math.max(...fill.map((n) => Math.ceil(n / across))) * (size + 8) - 22;
+    measure.font = `14px ${BODY}`;
+    landmarks.forEach(([i, text], n) => {
+      const d = pile[i], y = top - (landmarks.length - 1 - n) * 22;
+      const roof = Math.min(...pile.filter((o) => Math.abs(o.x - d.x) < 1).map((o) => o.y - o.rad));
+      out.push({ cls: 'leader', x: d.x, y: y + 6, height: Math.max(0, roof - y - 12), after: i });
+      out.push({ cls: 'mark-name', text, x: Math.min(d.x - 4, W - measure.measureText(text).width - 12), y: y - 14, after: i });
+    });
+    return { dots, tags: out };
   }
 
-  function resize() {
+  const BUILD = {
+    feed, food: () => cityMap(newestFood), gem: gemMap, pile: heap,
+    'falls-reel': () => inReel('waterfall'), falls: () => open('waterfall'),
+    'momo-reel': () => inReel('momo'), momo: () => open('momo'),
+    'sun-reel': () => inReel('sunrise'), sunrise: () => open('sunrise'),
+  };
+
+  function ensure(slot) {
+    if (built[slot]) return;
+    const made = slot >= SLOT['ask-a'] ? answer(asked) : BUILD[NAMES[slot]]();
+    field.set(slot, S.pack(made.dots));
+    marks[slot] = made.tags || [];
+    built[slot] = true;
+  }
+
+  // The rest are drawn while nothing else is happening, so no section has to wait.
+  let queue = 0;
+  function prepare() {
+    clearTimeout(queue);
+    const next = Object.keys(BUILD).map((n) => SLOT[n]).find((s) => !built[s]);
+    if (field && next !== undefined) queue = setTimeout(() => { if (mix >= 1) ensure(next); prepare(); }, 90);
+  }
+
+  /* ---------- words that sit on the picture ---------- */
+  let showing = -1, revealed = -1;
+  function label(slot) {
+    if (slot === showing) return;
+    showing = slot;
+    tags.classList.remove('on');
+    if (slot < 0) return;
+    tags.replaceChildren(...(marks[slot] || []).map((t) => {
+      const node = document.createElement('span');
+      node.className = `tag ${t.cls}`;
+      node.textContent = t.text || '';
+      node.style.transform = `translate(${Math.round(t.x)}px, ${Math.round(t.y)}px)`;
+      if (t.height !== undefined) node.style.height = `${t.height}px`;
+      if (t.after !== undefined) node.dataset.after = t.after;
+      return node;
+    }));
+    void tags.offsetWidth; // so that the fade starts from nothing
+    tags.classList.add('on');
+    revealed = -1;
+  }
+  function reveal() { // landmarks appear as their reel lands
+    if (showing !== SLOT.pile) return;
+    const n = Math.floor(poured);
+    if (n === revealed) return;
+    revealed = n;
+    for (const node of tags.querySelectorAll('[data-after]')) node.hidden = n <= +node.dataset.after;
+  }
+
+  /* ---------- the loop ---------- */
+  const sections = [...document.querySelectorAll('[data-scene]')];
+  let anchors = [];
+  function measureSections() {
+    anchors = [];
+    for (const s of sections) {
+      const top = s.getBoundingClientRect().top + scrollY, run = Math.max(0, s.offsetHeight - H);
+      const [first, second] = s.dataset.scene.split(' ');
+      anchors.push({ at: top - H * 0.45, slot: SLOT[first] });
+      if (second) anchors.push({ at: top + run * 0.42, slot: SLOT[second] });
+    }
+  }
+  function wanted() {
+    let found = anchors[0];
+    for (const a of anchors) if (scrollY >= a.at) found = a;
+    return found.slot === SLOT.feed && asked ? askSlot : found.slot;
+  }
+
+  function wake() {
+    if (running || !field || covered) return;
+    running = true;
+    last = performance.now();
+    requestAnimationFrame(tick);
+  }
+
+  function tick(now) {
+    if (!field) { running = false; return; }
+    const gap = now - last, dt = Math.min(0.05, gap / 1000);
+    last = now;
+    const calm = still.matches && paused; // reduced motion, and Play not pressed
+
+    const want = wanted();
+    if (want !== to) {
+      if (mix >= 1) { ensure(want); from = to; to = want; mix = 0; }
+      else if (want === from) { ensure(want); [from, to] = [to, from]; mix = 1 - mix; } // turn back; ensure, since a new question may have replaced it
+    }
+    // A shape change takes 1.7s; hurry if the reader has already moved on.
+    mix = calm ? 1 : Math.min(1, mix + (dt / 1.7) * (want !== to ? 3 : 1));
+
+    if (!paused) time = (time + dt) % 3600;
+    const ease = 1 - Math.exp(-dt * 9);
+    pointer.x += (pointer.tx - pointer.x) * ease;
+    pointer.y += (pointer.ty - pointer.y) * ease;
+    pointer.strength += ((calm ? 0 : pointer.on) - pointer.strength) * ease;
+    const full = progress * 1.08 * reels.length;
+    poured = calm ? full : poured + (full - poured) * (1 - Math.exp(-dt * 6));
+
+    field.draw({ from, to, mix, time, pile: poured, stage, pointer });
+    label(mix > 0.82 ? to : -1);
+    reveal();
+
+    // A slow machine gets fewer pixels rather than a stuttering page.
+    slow = gap > 26 ? slow + 1 : Math.max(0, slow - 2);
+    if (slow > 40 && dpr > 1) { dpr = 1; field.resize(W, H, dpr); slow = 0; }
+
+    const settling = mix < 1 || want !== to || Math.abs(full - poured) > 0.01 || Math.abs(pointer.on - pointer.strength) > 0.01;
+    if (!covered && (!paused || settling)) requestAnimationFrame(tick);
+    else running = false;
+  }
+
+  function rgb(name) {
+    const g = document.createElement('canvas').getContext('2d');
+    g.fillStyle = token(name);
+    g.fillRect(0, 0, 1, 1);
+    return [...g.getImageData(0, 0, 1, 1).data].slice(0, 3).map((v) => v / 255);
+  }
+
+  function layout() {
     W = innerWidth; H = innerHeight;
-    const dpr = Math.min(devicePixelRatio || 1, 2);
-    canvas.width = W * dpr; canvas.height = H * dpr;
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    const narrow = W < 900;
+    narrow = W < 900;
+    dpr = Math.min(devicePixelRatio || 1, 1.75);
+    const nav = document.querySelector('.bar').offsetHeight;
+    const words = Math.max(...[...document.querySelectorAll('.pin .copy')].map((c) => c.offsetHeight));
     stage = narrow
-      // above the words, which sit at the bottom of the screen
-      ? { x: 24, y: 108, w: W - 48, h: Math.max(140, Math.min(H * 0.54, H - document.querySelector('.scene--hero .copy').offsetHeight - 148)) }
-      : { x: W > 1440 ? W / 2 + 40 : W * 0.52, y: 110, w: Math.min(W * 0.43, 640), h: H - 190 };
-    const count = W < 560 ? 3800 : narrow ? 6500 : 10000;
-    if (count !== N) {
-      N = count;
-      [x, y, a, hue, fx, fy, fa, s1, s2] = Array.from({ length: 9 }, () => new Float32Array(N));
-      for (let k = 0; k < N; k++) { x[k] = Math.random() * W; y[k] = Math.random() * H; s1[k] = Math.random(); s2[k] = Math.random(); }
-    }
-    build();
-  }
-
-  function change(next, again) {
-    if (next === scene && !again) return;
-    scene = next;
-    fx.set(x); fy.set(y); fa.set(a);
-    began = performance.now();
+      ? { x: 18, y: nav + 46, w: W - 36, h: Math.max(150, H - nav - words - 70) }
+      : { x: W > 1440 ? W / 2 + 30 : W * 0.5, y: nav + 26, w: Math.min(W * 0.455, 660), h: H - nav - 64 };
+    built = []; marks = []; places = {}; showing = -2;
+    measureSections();
+    const count = 2048 * (W < 600 ? 10 : 19); // a tablet has room for them all
+    if (!field || count !== N) { field?.free(); N = count; field = GotchaField.create(canvas, N, NAMES.length); }
+    if (!field) return;
+    field.colors(['--color-accent', '--color-ink', '--color-pin', '--color-stem', '--color-accent-ink'].map(rgb));
+    field.resize(W, H, dpr);
+    const want = wanted();
+    ensure(want);
+    from = to = want; mix = 1;
+    prepare();
     wake();
   }
 
-  /* ---------- where dot k wants to be right now ---------- */
-  const want = [0, 0, 0, 0];
-  function target(k) {
-    if (scene === 'pile') {
-      const order = pile[k * 4 + 3], arrived = clamp((progress * 1.08 * frames.length - order) / 1.6);
-      const fall = calm() ? (arrived > 0 ? 1 : 0) : 1 - (1 - arrived) ** 3;
-      want[0] = pile[k * 4] + (1 - fall) * (s1[k] - 0.5) * 120;
-      want[1] = pile[k * 4 + 1] - (1 - fall) * (H * 0.45 + s2[k] * 200);
-      want[2] = pile[k * 4 + 2] * arrived;
-      want[3] = 0;
-      return;
-    }
-    const set = shapes[scene] || shapes.feed;
-    want[0] = set[k * 4]; want[1] = set[k * 4 + 1]; want[2] = set[k * 4 + 2]; want[3] = set[k * 4 + 3];
-    if (scene === 'feed') {
-      // Reels rise and come apart near the top: the ones you scroll past.
-      const top = stage.y, rel = (((want[1] - top - clock * 38) % feedPeriod) + feedPeriod) % feedPeriod;
-      const gone = clamp(1 - rel / (stage.h * 0.3));
-      want[1] = top + rel - gone * gone * 60 * s2[k];
-      want[0] += (s1[k] - 0.5) * 140 * gone * gone;
-      want[2] *= (1 - gone) * clamp((stage.h - rel) / 60);
-    }
-  }
-
-  function wake() { if (!running && !covered) { running = true; last = performance.now(); requestAnimationFrame(tick); } }
-
-  const LEVELS = 8;
-  const buckets = Array.from({ length: LEVELS * 2 }, () => []);
-
-  function tick(now) {
-    const dt = Math.min(50, now - last) / 1000; last = now;
-    const moving = !paused;
-    if (moving) clock += dt;
-    const m = calm() ? 1 : clamp((now - began) / 1700);
-    ctx.clearRect(0, 0, W, H);
-    const piling = scene === 'pile';
-    for (const b of buckets) b.length = 0;
-    for (let k = 0; k < N; k++) {
-      target(k);
-      const t = ease(clamp(m * 1.45 - s1[k] * 0.45));
-      const loose = calm() ? 0 : Math.sin(Math.PI * t);
-      let px = fx[k] + (want[0] - fx[k]) * t + loose * (Math.sin(fy[k] * 0.021 + s2[k] * 6) * 26 + (s2[k] - 0.5) * 70);
-      let py = fy[k] + (want[1] - fy[k]) * t + loose * (Math.cos(fx[k] * 0.019 + s1[k] * 6) * 26 + (s1[k] - 0.5) * 70);
-      a[k] = fa[k] + (want[2] - fa[k]) * t;
-      if (t > 0.5) hue[k] = want[3];
-      if (moving) { px += Math.sin(clock * 0.9 + s1[k] * 6.28) * 0.7; py += Math.cos(clock * 0.7 + s2[k] * 6.28) * 0.7; }
-      x[k] = px; y[k] = py;
-      if (a[k] < 0.04) continue;
-      const dx = px - pointer.x, dy = py - pointer.y, d = dx * dx + dy * dy;
-      if (d < 4900 && !calm()) { const push = (1 - Math.sqrt(d) / 70) * 34 / (Math.sqrt(d) + 0.01); px += dx * push; py += dy * push; }
-      buckets[(hue[k] ? LEVELS : 0) + Math.min(LEVELS - 1, Math.floor(a[k] * LEVELS))].push(px, py);
-    }
-    // One fill per shade: thousands of dots, sixteen draw calls.
-    const dot = piling ? 2.2 : 2.4;
-    buckets.forEach((b, i) => {
-      if (!b.length) return;
-      ctx.fillStyle = piling ? WHITE : i >= LEVELS ? BLUE : INK;
-      ctx.globalAlpha = ((i % LEVELS) + 1) / LEVELS;
-      ctx.beginPath();
-      for (let j = 0; j < b.length; j += 2) ctx.rect(b[j], b[j + 1], dot, dot);
-      ctx.fill();
-    });
-    if (piling) drawPile(); else drawMarks(m);
-    ctx.globalAlpha = 1;
-    // Sleep when nothing can change any more.
-    if (!covered && (moving || m < 1 || pointer.x > -900)) requestAnimationFrame(tick); else running = false;
-  }
-
-  function halo(text, px, py) {
-    ctx.lineWidth = 4; ctx.strokeStyle = WHITE; ctx.lineJoin = 'round';
-    ctx.strokeText(text, px, py);
-    ctx.fillText(text, px, py);
-  }
-
-  /** Names, and the red pins, which drop in once the map has formed. */
-  function drawMarks(m) {
-    const size = (p) => (p.big ? 1.5 : 1.05) * (W < 560 ? 0.8 : 1);
-    const taken = []; // boxes already spoken for: [left, top, right, bottom]
-    const free = (b) => b[0] >= 4 && b[2] <= W - 4 && !taken.some((t) => b[0] < t[2] && b[2] > t[0] && b[1] < t[3] && b[3] > t[1]);
-    const marks = (pins[scene] || []).map((p) => ({ p, s: size(p), x: stage.x + p.x, y: stage.y + p.y }));
-    for (const { x: px, y: py, s } of marks) taken.push([px - 9 * s, py - 32 * s, px + 9 * s, py + 2]);
-    // Each pin's name goes right, left or under it, wherever there is room.
-    ctx.font = `600 15px ${SANS}`;
-    for (const mark of marks) {
-      const { p, s, x: px, y: py } = mark, wide = ctx.measureText(p.name).width;
-      const spots = [[px + 12 * s, py - 18 * s], [px - 12 * s - wide, py - 18 * s], [px - wide / 2, py + 18], [px - wide / 2, py - 34 * s - 6]];
-      const box = ([lx, ly]) => [lx - 2, ly - 13, lx + wide + 2, ly + 5];
-      mark.at = spots.find((spot) => free(box(spot))) || spots[0];
-      taken.push(box(mark.at));
-    }
-
-    ctx.globalAlpha = clamp((m - 0.6) / 0.4);
-    ctx.fillStyle = MUTED; ctx.font = `14px ${SANS}`;
-    for (const [text, lx, ly] of labels[scene] || []) {
-      const px = stage.x + lx, py = stage.y + ly;
-      if (free([px, py - 12, px + ctx.measureText(text).width, py + 4])) halo(text, px, py);
-    }
-    marks.forEach(({ p, s, x: px, y: py, at }, i) => {
-      const t = calm() ? 1 : clamp((m - 0.55 - i * 0.07) / 0.2);
-      if (!t) return;
-      const lift = (1 - t) ** 2 * 46;
-      ctx.globalAlpha = t;
-      if (p.big && !paused) { // a slow ring, so the one place to go stands out
-        const beat = (clock % 1.8) / 1.8;
-        ctx.globalAlpha = (1 - beat) * 0.6 * t; ctx.strokeStyle = PIN; ctx.lineWidth = 2;
-        ctx.beginPath(); ctx.ellipse(px, py, 8 + beat * 30, (8 + beat * 30) * 0.45, 0, 0, 7); ctx.stroke();
-        ctx.globalAlpha = t;
-      }
-      GotchaMap.pin(ctx, px, py - lift, s, PIN, STEM);
-      ctx.fillStyle = INK; ctx.font = `600 15px ${SANS}`;
-      halo(p.name, at[0], at[1] - lift);
-    });
-  }
-
-  function drawPile() {
-    ctx.globalAlpha = 1; ctx.fillStyle = WHITE; ctx.font = `14px ${SANS}`;
-    MONTHS.forEach((name, i) => ctx.fillText(W < 900 ? name.slice(0, 3) : name, pile.left + i * pile.col + pile.col * 0.2, pile.base + 24));
-    const shown = Math.floor(clamp(progress * 1.08) * frames.length);
-    frames.forEach((f, i) => { // a red head on the reels that name a place
-      if (i >= shown || !f.r.place) return;
-      ctx.fillStyle = PIN; ctx.strokeStyle = WHITE; ctx.lineWidth = 1.5;
-      ctx.beginPath(); ctx.arc(f.x + f.w - 2, f.y + 2, Math.max(3.5, f.w * 0.11), 0, 7); ctx.fill(); ctx.stroke();
-    });
-    const pinned = frames.findIndex((f) => f.r.place), latest = [frames.length - 1, 'Latest'];
-    const marks = pinned === 0 ? [[0, 'First save and first pin'], latest] : [[0, 'First save'], [pinned, 'First pin'], latest];
-    ctx.fillStyle = WHITE; ctx.strokeStyle = WHITE; ctx.lineWidth = 1;
-    marks.forEach(([i, text], n) => {
-      const f = frames[i];
-      if (!f || shown <= i) return;
-      const top = pile.base - pile.tall - 22 - (marks.length - 1 - n) * 20;
-      const roof = Math.min(...frames.slice(0, shown).filter((o) => o.r.month === f.r.month && Math.abs(o.x - f.x) < 1).map((o) => o.y));
-      ctx.beginPath(); ctx.moveTo(f.x + f.w / 2, roof - 8); ctx.lineTo(f.x + f.w / 2, top + 6); ctx.stroke();
-      ctx.fillText(text, Math.min(f.x + f.w / 2 - 4, W - ctx.measureText(text).width - 8), top);
-    });
-  }
-
   /* ---------- the page drives the dots ---------- */
-  const sections = [...document.querySelectorAll('[data-scene]')];
   const links = [...document.querySelectorAll('.bar nav a')];
   const library = document.querySelector('.library'), track = document.querySelector('.pile-track');
   const count = document.querySelector('.count'), when = document.querySelector('.when');
@@ -432,20 +390,19 @@
     for (const s of sections) if (s.getBoundingClientRect().top <= innerHeight * 0.55) current = s;
     const lib = library.getBoundingClientRect(), t = track.getBoundingClientRect();
     covered = lib.top <= 0 && lib.bottom >= innerHeight;
+    tags.hidden = covered;
     progress = clamp(-t.top / Math.max(1, t.height - innerHeight));
-    const shown = Math.min(frames.length, Math.floor(progress * 1.08 * frames.length));
+    const shown = Math.min(reels.length, Math.floor(progress * 1.08 * reels.length));
     count.textContent = `${shown} ${shown === 1 ? 'reel' : 'reels'} kept`;
-    const latest = frames[Math.max(0, shown - 1)];
-    if (latest) when.textContent = `By ${MONTHS[latest.r.month]} 2026`;
+    when.textContent = `By ${MONTHS[reels[Math.max(0, shown - 1)].month]} 2026`;
     for (const l of links) l.setAttribute('aria-current', String(l.hash === `#${current.dataset.nav || ''}`));
-    hold.hidden = current === library || current.dataset.scene === 'pile';
+    hold.hidden = lib.top <= innerHeight * 0.55; // nothing moves under the list or the pile
     tip.hidden = true;
-    change(current.dataset.scene === 'feed' && asked ? 'asked' : current.dataset.scene);
     wake();
   }
 
-  /* ---------- asking the sample library, the way the bot answers ---------- */
-  const form = document.querySelector('.ask'), field = form.querySelector('input');
+  /* ---------- asking, the way the bot answers ---------- */
+  const form = document.querySelector('.ask'), input = form.querySelector('input');
   const found = document.querySelector('.found'), note = document.querySelector('.note');
   const FILLER = new Set(['a', 'an', 'the', 'me', 'my', 'show', 'find', 'get', 'in', 'near', 'for', 'of', 'to', 'best', 'top', 'good', 'spot', 'spots', 'place', 'places', 'reel', 'reels', '5']);
   const CATEGORIES = new Set(CATS);
@@ -459,8 +416,8 @@
 
   form.addEventListener('submit', (e) => {
     e.preventDefault();
-    const text = field.value.trim() || field.placeholder;
-    field.value = text;
+    const text = input.value.trim() || input.placeholder;
+    input.value = text;
     const { words, hits } = ask(text);
     const shown = hits.slice(0, 5); // one reply holds five
     found.replaceChildren(...shown.map((r) => {
@@ -471,29 +428,36 @@
     note.textContent = !hits.length ? 'Nothing kept under that. Try food, weekend or coffee.' : hits.length > 5 ? `${hits.length} kept. Here are the newest five.` : `${hits.length} kept.`;
     const word = words.find((w) => !CATEGORIES.has(w) && w !== 'bengaluru') || words[0] || '';
     asked = shown.length ? { reels: shown, word: word.slice(0, 14) } : null;
-    if (W < 900) resize(); // the answers moved the words, so the picture moves too
-    else if (asked) answer(asked);
-    change(asked ? 'asked' : 'feed', true);
+    if (!field) return;
+    // Draw into the slot that is not on screen, so the change can flow.
+    askSlot = to === SLOT['ask-a'] ? SLOT['ask-b'] : SLOT['ask-a'];
+    built[askSlot] = false;
+    if (narrow) { // the answers made the words taller, so the picture moves too
+      layout();
+      if (asked) { ensure(SLOT.feed); from = SLOT.feed; mix = 0; }
+    }
+    wake();
   });
 
   hold.textContent = paused ? 'Play' : 'Pause';
   hold.addEventListener('click', () => { paused = !paused; hold.textContent = paused ? 'Play' : 'Pause'; wake(); });
-  document.querySelector('.show-all').addEventListener('click', (e) => { document.querySelector('.reels').classList.add('all'); e.target.parentElement.hidden = true; onScroll(); });
+  document.querySelector('.show-all').addEventListener('click', (e) => { document.querySelector('.kept').classList.add('all'); e.target.parentElement.hidden = true; measureSections(); onScroll(); });
 
   function tell(e) {
-    const f = scene === 'pile' && frames.find((f, i) => i < progress * 1.08 * frames.length && e.clientX >= f.x - 2 && e.clientX <= f.x + f.w + 2 && e.clientY >= f.y - 2 && e.clientY <= f.y + f.h + 2);
-    tip.hidden = !f;
-    if (f) { tip.textContent = `${f.r.title}. ${f.r.meta}`; tip.style.transform = `translate(${Math.max(8, Math.min(e.clientX + 14, W - 296))}px, ${e.clientY - 64}px)`; }
+    const d = to === SLOT.pile && pile.find((d, i) => i < poured && Math.hypot(e.clientX - d.x, e.clientY - d.y) <= d.rad + 3);
+    tip.hidden = !d;
+    if (d) { tip.textContent = `${d.r.title}. ${d.r.meta}`; tip.style.transform = `translate(${Math.max(8, Math.min(e.clientX + 14, W - 296))}px, ${e.clientY - 64}px)`; }
   }
   addEventListener('pointermove', (e) => {
     if (e.pointerType === 'touch') return;
-    pointer.x = e.clientX; pointer.y = e.clientY;
+    if (pointer.x < -900) { pointer.x = e.clientX; pointer.y = e.clientY; }
+    pointer.tx = e.clientX; pointer.ty = e.clientY; pointer.on = 1;
     tell(e);
     wake();
   }, { passive: true });
   addEventListener('click', (e) => { if (!e.target.closest('a, button, input')) tell(e); });
-  document.addEventListener('pointerleave', () => { pointer.x = pointer.y = -999; });
-  for (const link of document.querySelectorAll('a[data-ask]')) link.addEventListener('click', () => setTimeout(() => field.focus({ preventScroll: true })));
+  document.addEventListener('pointerleave', () => { pointer.on = 0; wake(); });
+  for (const link of document.querySelectorAll('a[data-ask]')) link.addEventListener('click', () => setTimeout(() => input.focus({ preventScroll: true })));
 
   let queued = false;
   addEventListener('scroll', () => {
@@ -501,17 +465,22 @@
     queued = true;
     requestAnimationFrame(() => { queued = false; onScroll(); });
   }, { passive: true });
-  let timer;
+  let resizing;
   addEventListener('resize', () => {
-    clearTimeout(timer);
-    // Only the dots' home moves: no flight for a browser bar sliding away.
-    timer = setTimeout(() => { resize(); began = -1e9; onScroll(); }, 150);
+    clearTimeout(resizing);
+    resizing = setTimeout(() => {
+      // A phone's address bar sliding away is not a new screen.
+      if (innerWidth === W && Math.abs(innerHeight - H) < 120) { H = innerHeight; if (field) field.resize(W, H, dpr); wake(); }
+      else layout();
+      onScroll();
+    }, 160);
   });
-  still.addEventListener('change', () => { paused = still.matches; hold.textContent = paused ? 'Play' : 'Pause'; change(scene, true); });
+  still.addEventListener('change', () => { paused = still.matches; hold.textContent = paused ? 'Play' : 'Pause'; wake(); });
+  canvas.addEventListener('webglcontextlost', (e) => { e.preventDefault(); field = null; });
+  canvas.addEventListener('webglcontextrestored', () => layout());
 
-  Promise.all([document.fonts.load(`800 48px ${DISPLAY}`), document.fonts.ready]).catch(() => {}).then(() => {
-    resize();
-    change(scene, true);
+  Promise.all([document.fonts.load(`800 48px ${DISPLAY}`), document.fonts.load(`600 15px ${BODY}`), document.fonts.ready]).catch(() => {}).then(() => {
+    layout();
     onScroll();
   });
 })();
