@@ -50,39 +50,44 @@ const GotchaMap = (() => {
   }
 
   /** The city or its surroundings, as lines a dot sampler or a canvas can use.
-      `g` supplies the colour; weight is carried by alpha. */
-  function base(g, at, view) {
+      `g` supplies the colour; weight is carried by alpha. `part` picks "lines",
+      "water" or "parks"; without it everything is drawn. */
+  function base(g, at, view, part) {
     g.save();
     g.lineCap = g.lineJoin = 'round';
-    g.lineWidth = 2.5;
-    g.globalAlpha = 0.55; line(g, at, boundary);
-    g.globalAlpha = 0.9; line(g, at, ringRoad);
-    g.globalAlpha = 0.45; g.lineWidth = 2;
-    for (const road of view === 'region' ? highways : roads) line(g, at, road);
+    if (!part || part === 'lines') {
+      g.lineWidth = 2.5;
+      g.globalAlpha = 0.55; line(g, at, boundary);
+      g.globalAlpha = 0.9; line(g, at, ringRoad);
+      g.globalAlpha = 0.45; g.lineWidth = 2;
+      for (const road of view === 'region' ? highways : roads) line(g, at, road);
+    }
     if (view === 'city') {
-      for (const [lon, lat, rx, ry] of lakes) {
-        g.globalAlpha = 1; g.beginPath(); g.ellipse(at.x(lon), at.y(lat), rx * at.scale, ry * at.scale, -0.4, 0, 7); g.fill();
-      }
-      for (const [lon, lat, rx, ry] of parks) {
-        g.globalAlpha = 0.3; g.beginPath(); g.ellipse(at.x(lon), at.y(lat), rx * at.scale, ry * at.scale, 0.3, 0, 7); g.fill();
+      for (const [list, alpha, tilt, name] of [[lakes, 1, -0.4, 'water'], [parks, 0.3, 0.3, 'parks']]) {
+        if (part && part !== name) continue;
+        g.globalAlpha = alpha;
+        for (const [lon, lat, rx, ry] of list) { g.beginPath(); g.ellipse(at.x(lon), at.y(lat), rx * at.scale, ry * at.scale, tilt, 0, 7); g.fill(); }
       }
     }
     g.restore();
   }
 
-  /** A red head on a black needle; (x, y) is where the point touches the map. */
+  /** A pin made of dots: a red head on a black needle. (x, y) is its point. */
   function pin(ctx, x, y, size, red, black) {
+    const dot = (px, py, r, colour) => { ctx.fillStyle = colour; ctx.beginPath(); ctx.arc(px, py, r, 0, 7); ctx.fill(); };
     ctx.save();
-    ctx.fillStyle = ctx.strokeStyle = black;
-    ctx.globalAlpha *= 0.22;
-    ctx.beginPath(); ctx.ellipse(x, y, 5 * size, 2 * size, 0, 0, 7); ctx.fill();
-    ctx.globalAlpha /= 0.22;
-    ctx.lineWidth = 2.4 * size; ctx.lineCap = 'round';
-    ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x, y - 17 * size); ctx.stroke();
-    ctx.fillStyle = red;
-    ctx.beginPath(); ctx.arc(x, y - 23 * size, 8 * size, 0, 7); ctx.fill();
-    ctx.lineWidth = 1.6 * size;
-    ctx.stroke();
+    ctx.globalAlpha *= 0.25;
+    for (let i = 0; i < 16; i++) {
+      const r = Math.sqrt((i + 0.5) / 16), a = i * 2.39996;
+      dot(x + Math.cos(a) * r * 7 * size, y + Math.sin(a) * r * 2.2 * size, 0.9 * size, black);
+    }
+    ctx.globalAlpha /= 0.25;
+    for (let i = 0; i < 10; i++) dot(x + (i % 2 ? 0.5 : -0.5) * size, y - i * 1.6 * size, 1.15 * size, black);
+    for (let i = 0; i < 62; i++) { // a sunflower of dots, darker to the lower right
+      const r = 8.4 * size * Math.sqrt((i + 0.5) / 62), a = i * 2.39996;
+      const light = ((Math.cos(a) + Math.sin(a)) * r) / (8.4 * size);
+      dot(x + Math.cos(a) * r, y - 22 * size + Math.sin(a) * r, (1.05 + light * 0.22) * size, light > 1.05 ? black : red);
+    }
     ctx.restore();
   }
 
