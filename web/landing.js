@@ -172,7 +172,7 @@
   function heap() {
     const left = narrow ? 14 : W * 0.34, width = W - left - (narrow ? 14 : 60);
     const base = H - 74, col = width / MONTHS.length, across = narrow ? 1 : 2;
-    const nav = document.querySelector('.bar').offsetHeight, words = document.querySelector('.source');
+    const nav = document.querySelector('.bar').offsetHeight, words = document.querySelector('.pile .btn');
     const room = base - nav - (narrow ? words.offsetTop + words.offsetHeight + 56 : 180);
     const rows = Math.max(1, ...MONTHS.map((_, m) => Math.ceil(reels.filter((r) => r.month === m).length / across)));
     const size = Math.max(9, Math.min(col * (narrow ? 0.62 : 0.4), 58, room / rows - 6));
