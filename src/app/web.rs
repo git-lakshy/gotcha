@@ -49,13 +49,15 @@ const CSS: &str = "text/css; charset=utf-8";
 const JS: &str = "text/javascript; charset=utf-8";
 
 /// Everything served, by path. Nothing is read from disk while running.
-const ASSETS: [(&str, &str, &str); 9] = [
+const ASSETS: [(&str, &str, &str); 11] = [
     ("/", HTML, include_str!("../../web/index.html")),
     ("/app", HTML, include_str!("../../web/app.html")),
     ("/assets/base.css", CSS, include_str!("../../web/base.css")),
     ("/assets/site.css", CSS, include_str!("../../web/site.css")),
     ("/assets/app.css", CSS, include_str!("../../web/app.css")),
     ("/assets/map.js", JS, include_str!("../../web/map.js")),
+    ("/assets/scenes.js", JS, include_str!("../../web/scenes.js")),
+    ("/assets/field.js", JS, include_str!("../../web/field.js")),
     (
         "/assets/landing.js",
         JS,

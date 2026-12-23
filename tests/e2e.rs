@@ -2032,6 +2032,8 @@ async fn pages_are_public_and_run_only_their_own_scripts() {
         ("/assets/site.css", "text/css"),
         ("/assets/app.css", "text/css"),
         ("/assets/map.js", "text/javascript"),
+        ("/assets/scenes.js", "text/javascript"),
+        ("/assets/field.js", "text/javascript"),
         ("/assets/landing.js", "text/javascript"),
         ("/assets/app.js", "text/javascript"),
         ("/assets/pin.svg", "image/svg+xml"),
