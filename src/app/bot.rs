@@ -387,6 +387,15 @@ fn run_command(app: &App, sender: &str, command: Command) -> anyhow::Result<Vec<
             }
         }
         Command::Stats => replies::stats(&db.stats()?),
+        Command::Web => app
+            .config
+            .public_base_url
+            .as_deref()
+            .zip(app.sessions.as_ref().and_then(|s| s.issue(sender, now())))
+            .map_or_else(
+                || replies::NO_WEB.to_string(),
+                |(base, token)| replies::web_link(base, &token),
+            ),
         Command::Category(category) => {
             let reels = db.by_category(category, replies::MAX_RESULTS as u32 + 1)?;
             if reels.is_empty() {

@@ -10,6 +10,8 @@ pub enum Command {
     Help,
     Recent,
     Stats,
+    /// A link to the private web page.
+    Web,
     Places(Option<String>),
     Send(i64),
     Info(i64),
@@ -68,6 +70,7 @@ pub fn parse(text: &str) -> Command {
         ("help", []) => Command::Help,
         ("recent", []) => Command::Recent,
         ("stats", []) => Command::Stats,
+        ("web", []) => Command::Web,
         ("places", []) => Command::Places(None),
         ("places", _) => city(args).map_or_else(search, |c| Command::Places(Some(c))),
         ("send", _) => one_id(Command::Send, "Use: send <id>"),
@@ -104,6 +107,8 @@ mod tests {
         assert_eq!(parse(""), Command::Help);
         assert_eq!(parse("Recent"), Command::Recent);
         assert_eq!(parse("stats"), Command::Stats);
+        assert_eq!(parse("Web"), Command::Web);
+        assert_eq!(parse("web design"), search("web design"));
         assert_eq!(parse("places"), Command::Places(None));
         assert_eq!(
             parse("places New Delhi"),

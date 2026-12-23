@@ -1,4 +1,4 @@
-//! Webhook server, bot commands, worker and REST API. Owned by the app builder.
+//! Webhook server, bot commands, worker, REST API and web pages.
 
 pub mod api;
 pub mod background;
@@ -12,6 +12,7 @@ pub mod seen;
 pub mod server;
 pub mod signing;
 pub mod text;
+pub mod web;
 pub mod worker;
 
 use std::{
@@ -50,6 +51,8 @@ pub struct App {
     pub db: Db,
     pub services: Services,
     pub signer: Option<signing::MediaSigner>,
+    /// Signs the links to the private web page. Absent without Instagram.
+    pub sessions: Option<signing::SessionSigner>,
     /// Signalled when a job may be waiting.
     pub work: Notify,
     /// Signalled when places may need geocoding.
@@ -90,11 +93,16 @@ impl App {
             .instagram
             .as_ref()
             .map(|ig| signing::MediaSigner::new(ig.app_secret.expose().as_bytes()));
+        let sessions = config
+            .instagram
+            .as_ref()
+            .map(|ig| signing::SessionSigner::new(ig.app_secret.expose().as_bytes()));
         Arc::new(Self {
             config,
             db,
             services,
             signer,
+            sessions,
             work: Notify::new(),
             places: Notify::new(),
             events: Mutex::new(()),

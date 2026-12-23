@@ -25,7 +25,17 @@ places [city]\n\
 info <id>, send <id>\n\
 recat <id> <category>\n\
 delete <id>\n\
-stats";
+stats\n\
+web: see it all on a page";
+
+pub const NO_WEB: &str =
+    "The web page is not set up: the server needs PUBLIC_BASE_URL. Try recent instead.";
+
+pub fn web_link(base: &str, token: &str) -> String {
+    format!(
+        "Your library. The link works for 24 hours and opens it for anyone, so don't forward it.\n{base}/app#k={token}"
+    )
+}
 
 pub const UNSUPPORTED: &str =
     "I can't read that kind of message. Share a reel, paste an Instagram link, or type help.";

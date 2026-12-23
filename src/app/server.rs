@@ -1,5 +1,5 @@
-//! HTTP: the webhook, health check, signed media and the API, and the listener
-//! that serves them.
+//! HTTP: the webhook, health check, signed media, the APIs and web pages, and the
+//! listener that serves them.
 
 use std::{
     collections::HashMap,
@@ -37,7 +37,7 @@ use tokio::{
 
 use crate::{instagram::verify_signature, types::now};
 
-use super::{App, api, blocking, bot, files};
+use super::{App, api, blocking, bot, files, web};
 
 pub const MAX_WEBHOOK_BYTES: usize = 256 * 1024;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
@@ -51,6 +51,8 @@ const WEBHOOK_TIMEOUT: Duration = Duration::from_secs(10);
 const HEADER_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_CONNECTIONS: usize = 512;
 const OTHER_CONCURRENCY: usize = 32;
+/// The public pages have room of their own, so visitors cannot use up the API's.
+const PAGE_CONCURRENCY: usize = 64;
 const HEALTH_CONCURRENCY: usize = 4;
 const HEALTH_TIMEOUT: Duration = Duration::from_secs(5);
 const MEDIA_STREAMS: usize = 8;
@@ -102,10 +104,15 @@ pub fn router(app: Arc<App>) -> Router {
             }),
         )
         .nest("/api", api::router(&app))
+        .nest("/app/api", web::api(&app))
         .layer(middleware::from_fn_with_state(
             Gate::new(OTHER_CONCURRENCY, REQUEST_TIMEOUT),
             limit,
         ));
+    let pages = web::pages().layer(middleware::from_fn_with_state(
+        Gate::new(PAGE_CONCURRENCY, REQUEST_TIMEOUT),
+        limit,
+    ));
     let probe = Router::new()
         .route("/health", get(health))
         .layer(middleware::from_fn_with_state(
@@ -114,6 +121,7 @@ pub fn router(app: Arc<App>) -> Router {
         ));
     webhook
         .merge(other)
+        .merge(pages)
         .merge(probe)
         .layer(middleware::map_response(security_headers))
         .with_state(app)
@@ -155,20 +163,28 @@ async fn limit(State(gate): State<Gate>, request: Request, next: Next) -> Respon
         .unwrap_or_else(|_| StatusCode::SERVICE_UNAVAILABLE.into_response())
 }
 
+/// Routes may set their own caching and content policy; the rest get the
+/// strictest of both.
 async fn security_headers(mut response: Response) -> Response {
     let headers = response.headers_mut();
     for (name, value) in [
         (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
-        (header::CACHE_CONTROL, "no-store"),
         (header::REFERRER_POLICY, "no-referrer"),
         // Browsers ignore this over plain HTTP, so local use is unaffected.
         (header::STRICT_TRANSPORT_SECURITY, "max-age=31536000"),
+    ] {
+        headers.insert(name, HeaderValue::from_static(value));
+    }
+    for (name, value) in [
+        (header::CACHE_CONTROL, "no-store"),
         (
             header::CONTENT_SECURITY_POLICY,
             "default-src 'none'; frame-ancestors 'none'",
         ),
     ] {
-        headers.insert(name, HeaderValue::from_static(value));
+        headers
+            .entry(name)
+            .or_insert(HeaderValue::from_static(value));
     }
     response
 }

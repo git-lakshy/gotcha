@@ -1889,3 +1889,193 @@ async fn s1_nothing_of_a_deleted_reel_is_left_in_the_database_files() {
         }
     }
 }
+
+/// The token in the link the bot sends for `web`.
+async fn web_token(h: &Harness) -> String {
+    let replies = h.say("web-1", "web").await;
+    let (_, token) = replies[0]
+        .split_once("https://bot.example/app#k=")
+        .unwrap_or_else(|| panic!("no link in {replies:?}"));
+    token.trim().to_string()
+}
+
+#[tokio::test]
+async fn the_web_library_opens_only_with_a_link_from_the_chat() {
+    let h = harness();
+    h.deliver(
+        OWNER,
+        reel("m1", "1", "Chowmein food 📍 Indiranagar, Bengaluru"),
+    )
+    .await;
+    h.work().await;
+    let token = web_token(&h).await;
+    let token = Some(token.as_str());
+
+    let forged = h
+        .app
+        .sessions
+        .as_ref()
+        .unwrap()
+        .issue("222", now())
+        .unwrap();
+    let old = h.app.sessions.as_ref().unwrap().issue(OWNER, 0).unwrap();
+    for bad in [
+        None,
+        Some(""),
+        Some(API_TOKEN),
+        // Genuine, but its owner is not on the allowlist, or it is too old.
+        Some(forged.as_str()),
+        Some(old.as_str()),
+    ] {
+        for (method, uri) in [
+            ("GET", "/app/api/me"),
+            ("GET", "/app/api/reels"),
+            ("GET", "/app/api/places"),
+            ("GET", "/app/api/reels/1/thumb"),
+            ("DELETE", "/app/api/reels/1"),
+        ] {
+            let answer = h.api(method, uri, bad, None).await;
+            assert_eq!(answer.status, StatusCode::UNAUTHORIZED, "{method} {uri}");
+        }
+    }
+    assert_eq!(h.total(), 1);
+    // The two APIs do not accept each other's tokens.
+    assert_eq!(
+        h.api("GET", "/api/reels", token, None).await.status,
+        StatusCode::UNAUTHORIZED
+    );
+
+    let me = h.api("GET", "/app/api/me", token, None).await;
+    assert_eq!(me.json()["total"], 1);
+    assert_eq!(me.headers[header::CACHE_CONTROL], "no-store");
+
+    let list = h.api("GET", "/app/api/reels", token, None).await;
+    let card = &list.json()["reels"][0];
+    assert_eq!(card["id"], 1);
+    assert_eq!(card["thumb"], true);
+    for private in [
+        "sender_id",
+        "message_id",
+        "video_path",
+        "source_url",
+        "note",
+    ] {
+        assert!(card.get(private).is_none(), "{private} is exposed");
+    }
+    // A media link would expire, so it is not offered as the reel's page.
+    assert!(card["link"].is_null());
+
+    let thumb = h.api("GET", "/app/api/reels/1/thumb", token, None).await;
+    assert_eq!(thumb.status, StatusCode::OK);
+    assert_eq!(thumb.headers[header::CONTENT_TYPE], "image/jpeg");
+
+    let asked = h
+        .api(
+            "GET",
+            "/app/api/reels?q=5%20best%20food%20spots%20in%20bangalore",
+            token,
+            None,
+        )
+        .await;
+    assert_eq!(asked.json()["reels"][0]["id"], 1);
+    assert_eq!(asked.json()["more"], false);
+
+    let moved = h
+        .api(
+            "PATCH",
+            "/app/api/reels/1",
+            token,
+            Some(json!({ "category": "travel" })),
+        )
+        .await;
+    assert_eq!(moved.status, StatusCode::NO_CONTENT);
+    let travel = h
+        .api("GET", "/app/api/reels?category=travel", token, None)
+        .await;
+    assert_eq!(travel.json()["reels"][0]["category"], "travel");
+
+    for (method, uri, body, status) in [
+        ("GET", "/app/api/reels?category=nope", None, 400),
+        ("GET", "/app/api/reels?offset=-1", None, 400),
+        ("GET", "/app/api/reels/abc/thumb", None, 400),
+        ("GET", "/app/api/reels/9/thumb", None, 404),
+        ("GET", "/app/api/nothing", None, 404),
+        (
+            "PATCH",
+            "/app/api/reels/9",
+            Some(json!({ "category": "food" })),
+            404,
+        ),
+        (
+            "PATCH",
+            "/app/api/reels/1",
+            Some(json!({ "category": "x" })),
+            400,
+        ),
+    ] {
+        let answer = h.api(method, uri, token, body).await;
+        assert_eq!(answer.status.as_u16(), status, "{method} {uri}");
+    }
+
+    let deleted = h.api("DELETE", "/app/api/reels/1", token, None).await;
+    assert_eq!(deleted.status, StatusCode::NO_CONTENT);
+    assert_eq!(h.total(), 0);
+}
+
+#[tokio::test]
+async fn pages_are_public_and_run_only_their_own_scripts() {
+    let h = harness();
+    for (uri, kind) in [
+        ("/", "text/html"),
+        ("/app", "text/html"),
+        ("/assets/base.css", "text/css"),
+        ("/assets/site.css", "text/css"),
+        ("/assets/app.css", "text/css"),
+        ("/assets/map.js", "text/javascript"),
+        ("/assets/landing.js", "text/javascript"),
+        ("/assets/app.js", "text/javascript"),
+        ("/assets/pin.svg", "image/svg+xml"),
+    ] {
+        let page = h.api("GET", uri, None, None).await;
+        assert_eq!(page.status, StatusCode::OK, "{uri}");
+        let content_type = page.headers[header::CONTENT_TYPE].to_str().unwrap();
+        assert!(content_type.starts_with(kind), "{uri}: {content_type}");
+        let policy = page.headers[header::CONTENT_SECURITY_POLICY]
+            .to_str()
+            .unwrap();
+        assert!(policy.contains("script-src 'self';"), "{policy}");
+        assert!(!policy.contains("unsafe"), "{policy}");
+        assert_eq!(page.headers[header::REFERRER_POLICY], "no-referrer");
+    }
+    // Inline scripts and styles would be refused by that policy.
+    for uri in ["/", "/app"] {
+        let html = h.api("GET", uri, None, None).await.text();
+        assert!(!html.contains("<style"), "{uri}");
+        assert!(!html.contains("style=\""), "{uri}");
+        assert_eq!(
+            html.matches("<script").count(),
+            html.matches("<script defer src=").count(),
+            "{uri}"
+        );
+    }
+    let health = h.api("GET", "/health", None, None).await;
+    assert_eq!(health.text(), "ok");
+    assert_eq!(
+        health.headers[header::CONTENT_SECURITY_POLICY],
+        "default-src 'none'; frame-ancestors 'none'"
+    );
+    assert_eq!(
+        h.api("GET", "/assets/../.env", None, None).await.status,
+        StatusCode::NOT_FOUND
+    );
+}
+
+#[tokio::test]
+async fn without_a_public_address_there_is_no_web_link() {
+    let h = harness_with(
+        |pairs| pairs.retain(|(k, _)| *k != "PUBLIC_BASE_URL"),
+        |e| e,
+    );
+    let replies = h.say("w1", "web").await;
+    assert!(replies[0].contains("PUBLIC_BASE_URL"), "{replies:?}");
+}
