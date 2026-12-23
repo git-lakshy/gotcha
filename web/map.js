@@ -1,5 +1,4 @@
-/* A rough Bengaluru, drawn from our own approximate coordinates, and red pins.
-   Good enough to find your way around a list of saved places; not for navigation. */
+/* A rough Bengaluru from our own coordinates. Not for navigation. */
 const GotchaMap = (() => {
   const CITY = { west: 77.43, east: 77.81, south: 12.82, north: 13.15 };
   const REGION = { west: 77.05, east: 78.05, south: 12.62, north: 13.50 };
@@ -21,7 +20,6 @@ const GotchaMap = (() => {
   const lakes = [[77.621, 12.983, 0.006, 0.005], [77.592, 13.049, 0.007, 0.006], [77.668, 12.933, 0.016, 0.008], [77.746, 12.940, 0.012, 0.007], [77.573, 13.010, 0.004, 0.004], [77.617, 12.905, 0.006, 0.006]];
   const parks = [[77.594, 12.976, 0.008, 0.007], [77.585, 12.949, 0.008, 0.007]];
   const areas = [['Majestic', 77.548, 12.983], ['Indiranagar', 77.640, 12.986], ['Koramangala', 77.628, 12.929], ['Jayanagar', 77.578, 12.918], ['Whitefield', 77.738, 12.978], ['Malleshwaram', 77.556, 13.012], ['Electronic City', 77.640, 12.835]];
-  // Ways out of town, for the wide view.
   const highways = [
     [[77.592, 13.036], [77.60, 13.18], [77.66, 13.30], [77.70, 13.43]],
     [[77.540, 13.030], [77.47, 13.09], [77.39, 13.22], [77.51, 13.38], [77.52, 13.46]],

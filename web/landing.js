@@ -1,6 +1,4 @@
-/* The story: which shape the dots should be, and when. Shapes come from
-   scenes.js and the maps, the drawing from field.js. The page reads without any
-   of it. */
+/* Which shape the dots take as the page scrolls. The page reads without it. */
 (() => {
   const S = GotchaScenes;
   const canvas = document.querySelector('canvas.field');
@@ -11,7 +9,6 @@
   const DISPLAY = token('--font-display'), BODY = token('--font-body');
   const clamp = (v) => Math.min(1, Math.max(0, v));
 
-  /* ---------- the kept reels, read from the page ---------- */
   const reels = [...document.querySelectorAll('.kept li')].map((li) => ({
     title: li.querySelector('.title').textContent,
     meta: li.querySelector('.meta').textContent,
@@ -28,7 +25,6 @@
   const NAMES = ['feed', 'falls-reel', 'falls', 'momo-reel', 'momo', 'sun-reel', 'sunrise', 'food', 'gem', 'pile', 'ask-a', 'ask-b'];
   const SLOT = Object.fromEntries(NAMES.map((n, i) => [n, i]));
 
-  /* ---------- state ---------- */
   let W = 0, H = 0, N = 0, dpr = 1, narrow = false, stage, field = null;
   let built = [], marks = [], places = {}, pile = [];
   let from = 0, to = 0, mix = 1, time = 2, progress = 0, poured = 0;
@@ -36,7 +32,6 @@
   let paused = still.matches, running = false, last = 0, slow = 0;
   const pointer = { x: -999, y: -999, strength: 0, tx: -999, ty: -999, on: 0 };
 
-  /* ---------- the room the pictures have ---------- */
   const fit = () => {
     const k = Math.min(stage.w / 104, stage.h / 128);
     return { k, x: stage.x + (stage.w - 100 * k) / 2, y: stage.y + (stage.h - 126 * k) / 2 };
@@ -49,7 +44,6 @@
   const inside = (f) => ({ k: (f.w * 0.79) / 100, x: f.x + f.w * 0.045, y: f.y + f.h * 0.13 });
   const around = () => ({ x: stage.x - 24, y: stage.y - 24, w: stage.w + 48, h: stage.h + 48 });
 
-  /* ---------- shapes ---------- */
   const framed = () => Math.round(N * 0.22);
 
   function placeDots(name) {
@@ -74,7 +68,6 @@
     return { dots: S.shrink(dots, at, inside(f)).concat(S.stipple(S.frame(f), framed(), around())), tags: captions };
   }
 
-  /** Columns of small reels, each with a place in it, forever rising. */
   function feed() {
     const cols = stage.w < 520 ? 2 : 3, gap = 22;
     const fw = Math.min(stage.w / (cols + 0.45), 196), fh = fw * 1.62;
@@ -110,10 +103,8 @@
     return { dots: S.stipple([{ ...motion, color: S.BLUE, draw: paint(false) }, { ...motion, color: S.INK, weight: 1.15, draw: paint(true) }], N, bounds) };
   }
 
-  /* ---------- maps ---------- */
   const measure = document.createElement('canvas').getContext('2d');
 
-  /** Names beside pins, each where there is room, then area names in what is left. */
   function name(pins, others) {
     const taken = [], out = [];
     const free = (b) => b[0] >= 4 && b[2] <= W - 4 && !taken.some((t) => b[0] < t[2] && b[2] > t[0] && b[1] < t[3] && b[3] > t[1]);
@@ -135,7 +126,6 @@
     return out;
   }
 
-  /** A faint grain that fades out from a centre: the ground the roads lie on. */
   const ground = (x, y, r, count) => ({ count, alpha: 0.42, size: 1.3, draw: (g) => {
     const fade = g.createRadialGradient(x, y, 0, x, y, r);
     fade.addColorStop(0, S.mask(0.8)); fade.addColorStop(0.6, S.mask(0.5)); fade.addColorStop(1, S.mask(0));
@@ -172,7 +162,6 @@
     const outings = GotchaMap.outings.map(([n, lon, lat]) => [n, stage.x + at.x(lon), stage.y + at.y(lat)]);
     const cx = stage.x + at.x(77.59), cy = stage.y + at.y(12.975), few = narrow ? 0.55 : 1;
     const lines = { kind: S.ROAD, p: cx, q: cy, size: 1.7, count: Math.round(9000 * few), draw: (g) => { g.translate(stage.x, stage.y); GotchaMap.base(g, at, 'region', 'lines'); } };
-    // The other places for a weekend, each a small round knot of dots.
     const spots = outings.flatMap(([, x, y]) => Array.from({ length: 46 }, (_, i) => {
       const r = 5.5 * Math.sqrt((i + 0.5) / 46), a = i * 2.39996;
       return [x + Math.cos(a) * r, y + Math.sin(a) * r, S.INK, 1, S.STILL, 0, 0, 1.6];
@@ -182,7 +171,6 @@
     return { dots, tags: name([gem], others) };
   }
 
-  /** What a search looks like: pins when the matches have places, else the word. */
   function answer(hit) {
     if (hit.reels.some((r) => r.place && GotchaMap.inside(r, GotchaMap.CITY))) return cityMap(hit.reels);
     S.reseed(37);
@@ -197,7 +185,6 @@
     return { dots: S.stipple([word], N, around()) };
   }
 
-  /* ---------- the pile: a cluster of dots per save, stacked by month ---------- */
   function heap() {
     const left = narrow ? 14 : W * 0.34, width = W - left - (narrow ? 14 : 60);
     const base = H - 74, col = width / MONTHS.length, across = narrow ? 1 : 2;
@@ -261,7 +248,6 @@
     if (field && next !== undefined) queue = setTimeout(() => { if (mix >= 1) ensure(next); prepare(); }, 90);
   }
 
-  /* ---------- words that sit on the picture ---------- */
   let showing = -1, revealed = -1;
   function label(slot) {
     if (slot === showing) return;
@@ -289,7 +275,6 @@
     for (const node of tags.querySelectorAll('[data-after]')) node.hidden = n <= +node.dataset.after;
   }
 
-  /* ---------- the loop ---------- */
   const sections = [...document.querySelectorAll('[data-scene]')];
   let anchors = [];
   function measureSections() {
@@ -379,7 +364,6 @@
     wake();
   }
 
-  /* ---------- the page drives the dots ---------- */
   const links = [...document.querySelectorAll('.bar nav a')];
   const library = document.querySelector('.library'), track = document.querySelector('.pile-track');
   const count = document.querySelector('.count'), when = document.querySelector('.when');
@@ -401,7 +385,6 @@
     wake();
   }
 
-  /* ---------- asking, the way the bot answers ---------- */
   const form = document.querySelector('.ask'), input = form.querySelector('input');
   const found = document.querySelector('.found'), note = document.querySelector('.note');
   const FILLER = new Set(['a', 'an', 'the', 'me', 'my', 'show', 'find', 'get', 'in', 'near', 'for', 'of', 'to', 'best', 'top', 'good', 'spot', 'spots', 'place', 'places', 'reel', 'reels', '5']);

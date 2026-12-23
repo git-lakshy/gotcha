@@ -1,6 +1,3 @@
-//! HTTP: the webhook, health check, signed media, the APIs and web pages, and the
-//! listener that serves them.
-
 use std::{
     collections::HashMap,
     future::Future,
@@ -45,7 +42,6 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 /// so reading is quick to give up and has room for far more than are processed.
 const WEBHOOK_READ_TIMEOUT: Duration = Duration::from_secs(5);
 const WEBHOOK_READS: usize = 384;
-/// Signed deliveries being processed at once.
 const WEBHOOK_CONCURRENCY: usize = 64;
 const WEBHOOK_TIMEOUT: Duration = Duration::from_secs(10);
 const HEADER_TIMEOUT: Duration = Duration::from_secs(30);
@@ -127,7 +123,6 @@ pub fn router(app: Arc<App>) -> Router {
         .with_state(app)
 }
 
-/// Healthy only while the database can be read.
 async fn health(State(app): State<Arc<App>>) -> Response {
     match blocking(&app, |app| app.db.ping()).await {
         Ok(()) => "ok".into_response(),
@@ -138,7 +133,6 @@ async fn health(State(app): State<Arc<App>>) -> Response {
     }
 }
 
-/// How many requests may be in progress, and for how long.
 #[derive(Clone)]
 struct Gate {
     slots: Arc<Semaphore>,
@@ -279,7 +273,6 @@ async fn receive_webhook(
     }
 }
 
-/// Serves a reel's media to anyone holding a signed, unexpired link.
 async fn media(
     State(app): State<Arc<App>>,
     method: Method,
@@ -353,7 +346,6 @@ fn file_body(file: tokio::fs::File, length: u64, permit: OwnedSemaphorePermit) -
     ))
 }
 
-/// A connection that fails once the client has taken nothing for too long.
 struct StallGuard<S> {
     inner: S,
     limit: Duration,
@@ -412,7 +404,6 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for StallGuard<S> {
     }
 }
 
-/// Serves until `shutdown` resolves, then lets open requests finish.
 pub async fn serve(app: Arc<App>, listener: TcpListener, shutdown: impl Future<Output = ()>) {
     serve_within(app, listener, shutdown, CONNECTION_LIMITS).await;
 }

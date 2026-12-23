@@ -1,6 +1,4 @@
-//! ffmpeg and ffprobe. Owned by the pipeline builder.
-//!
-//! Inputs are local files with untrusted contents: restrict demuxers and
+//! ffmpeg and ffprobe. Inputs are untrusted files: restrict demuxers and
 //! protocols, bound run time and output size.
 
 use std::{ffi::OsString, path::Path, process::Stdio, time::Duration};
@@ -22,7 +20,6 @@ pub struct MediaInfo {
 
 const PROBE_TIMEOUT: Duration = Duration::from_secs(30);
 const FRAME_TIMEOUT: Duration = Duration::from_secs(30);
-/// Bound for all frames of one video together.
 const FRAMES_TIMEOUT: Duration = Duration::from_secs(150);
 const AUDIO_TIMEOUT: Duration = Duration::from_secs(120);
 const COMPRESS_TIMEOUT: Duration = Duration::from_secs(600);
@@ -134,7 +131,6 @@ fn args<const N: usize>(list: [&str; N]) -> impl Iterator<Item = OsString> {
     list.into_iter().map(OsString::from)
 }
 
-/// Restrictions and the `-i` for an untrusted input; shared by ffmpeg and ffprobe.
 fn input_args(container: Container, input: &Path) -> Vec<OsString> {
     let demuxer = container.demuxer();
     let mut a: Vec<OsString> = args([
@@ -191,7 +187,6 @@ async fn read_bounded(reader: impl AsyncRead + Unpin, limit: usize) -> Result<Ve
     Ok(buf)
 }
 
-/// Drains the stream, keeping only its end.
 async fn read_tail(mut reader: impl AsyncRead + Unpin) -> Result<Vec<u8>, StageError> {
     let mut tail = Vec::new();
     let mut chunk = [0u8; 4096];
@@ -209,7 +204,6 @@ async fn read_tail(mut reader: impl AsyncRead + Unpin) -> Result<Vec<u8>, StageE
     }
 }
 
-/// Runs a tool without a shell and returns its stdout.
 async fn run(
     program: &str,
     args: Vec<OsString>,
@@ -346,7 +340,6 @@ pub async fn probe(input: &Path) -> Result<MediaInfo, StageError> {
     })
 }
 
-/// One JPEG at `at` seconds, or nothing if that is past the end.
 async fn grab_frame(
     container: Container,
     input: &Path,
@@ -390,7 +383,6 @@ async fn grab_frame(
     run("ffmpeg", a, MAX_FRAME_BYTES, FRAME_TIMEOUT).await
 }
 
-/// Up to `count` JPEGs spread across the video (or the one image), long side at most `max_side`.
 pub async fn extract_frames(
     input: &Path,
     info: &MediaInfo,
@@ -510,7 +502,6 @@ pub async fn extract_audio(
     Ok(true)
 }
 
-/// Re-encodes to an mp4 no larger than `max_bytes`. Fails if that cannot be met.
 pub async fn compress_video(input: &Path, output: &Path, max_bytes: u64) -> Result<(), StageError> {
     if input == output {
         return Err(StageError::Permanent(anyhow!(
@@ -608,7 +599,6 @@ pub async fn compress_video(input: &Path, output: &Path, max_bytes: u64) -> Resu
     )))
 }
 
-/// Errors unless `ffmpeg` and `ffprobe` can run.
 pub async fn check_tools() -> anyhow::Result<()> {
     for tool in ["ffmpeg", "ffprobe"] {
         run(tool, args(["-version"]).collect(), 64 * 1024, PROBE_TIMEOUT).await?;

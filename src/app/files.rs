@@ -9,11 +9,9 @@ use std::{
 use crate::db::Deleted;
 
 const DIRS: [&str; 4] = ["media", "thumbs", "send", TEMP_DIR];
-/// Scratch space for work in progress, such as extracted audio.
 const TEMP_DIR: &str = "tmp";
 const TEMP_PREFIX: &str = "work-";
 
-/// Extensions a reel's media may be stored with, and how each is served.
 const TYPES: [(&str, &str); 9] = [
     ("mp4", "video/mp4"),
     ("m4v", "video/mp4"),
@@ -38,7 +36,6 @@ pub fn is_video(path: &str) -> bool {
     content_type(Path::new(path)).is_some_and(|t| t.starts_with("video/"))
 }
 
-/// The extension to keep for a local file being imported.
 pub fn import_extension(path: &Path) -> &'static str {
     let ext = path
         .extension()
@@ -62,7 +59,6 @@ pub fn thumb_rel(id: i64) -> String {
     format!("thumbs/{id}.jpg")
 }
 
-/// Cached copy small enough to send by DM.
 pub fn send_rel(id: i64) -> String {
     format!("send/{id}.mp4")
 }
@@ -108,7 +104,6 @@ pub fn temp_dir(data_dir: &Path, owner: &str) -> io::Result<tempfile::TempDir> {
     builder.tempdir_in(parent)
 }
 
-/// Removes the scratch space of processes that no longer run.
 pub fn sweep_temp(data_dir: &Path, alive: impl Fn(&str) -> bool) {
     let Ok(entries) = std::fs::read_dir(data_dir.join(TEMP_DIR)) else {
         return;
@@ -135,7 +130,6 @@ pub fn sweep_temp(data_dir: &Path, alive: impl Fn(&str) -> bool) {
     }
 }
 
-/// Removes half-written files left by a process that was killed.
 pub fn sweep_partials(data_dir: &Path) {
     let hour = std::time::Duration::from_secs(3600);
     for dir in ["media", "send"] {
@@ -198,7 +192,6 @@ pub fn remove(data_dir: &Path, rel: &str) {
     }
 }
 
-/// Removes every file this program may have created for a reel.
 pub fn remove_reel_files(data_dir: &Path, id: i64) {
     for (ext, _) in TYPES {
         remove(data_dir, &media_rel(id, ext));

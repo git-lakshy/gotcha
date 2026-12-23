@@ -27,7 +27,6 @@ const CUT_MARK: &str = "…";
 const MAX_RESPONSE_BYTES: usize = 64 * 1024;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
-/// Pauses before a message that did not get through is sent again.
 const SEND_RETRIES: [Duration; 2] = [Duration::from_secs(1), Duration::from_secs(4)];
 
 #[derive(Debug)]
@@ -93,7 +92,6 @@ impl InstagramClient {
         })
     }
 
-    /// Replaces the token used by later calls.
     pub fn set_token(&self, token: Secret) {
         *self.token.write().unwrap_or_else(PoisonError::into_inner) = token;
     }
@@ -151,7 +149,6 @@ impl InstagramClient {
         .ok_or_else(|| unexpected("account lookup returned no user id"))
     }
 
-    /// Subscribes the account to the `messages` webhook field.
     pub async fn subscribe(&self) -> Result<(), StageError> {
         let token = self.token();
         let request = self
@@ -240,7 +237,6 @@ fn refresh_url(base: &Url) -> Url {
     url
 }
 
-/// A 2xx response whose body could not be understood.
 #[derive(Debug, thiserror::Error)]
 #[error("the API sent an unreadable success response")]
 struct Unreadable;
@@ -342,7 +338,6 @@ fn api_error(status: StatusCode, error: Option<&Value>, token: &Secret) -> Stage
     }
 }
 
-/// Removes the token and any URL query from server-supplied text.
 fn scrub(message: &str, token: &Secret) -> String {
     let mut message = message.to_owned();
     if !token.expose().is_empty() {
@@ -360,7 +355,6 @@ fn scrub(message: &str, token: &Secret) -> String {
     truncate(&words.join(" "), 300).to_owned()
 }
 
-/// Cuts `text` into messages Instagram accepts, preferring line then word breaks.
 fn split_message(text: &str) -> Vec<String> {
     let mut rest = text.trim();
     let mut parts = Vec::new();

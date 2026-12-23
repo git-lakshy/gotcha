@@ -1,5 +1,3 @@
-//! Slow housekeeping: geocoding, raw event purge and the Instagram token.
-
 use std::{collections::HashSet, sync::Arc, time::Duration};
 
 use async_trait::async_trait;
@@ -72,7 +70,6 @@ fn next_interval(expires_in_secs: u64) -> i64 {
     }
 }
 
-/// Refreshes the token if it is time to.
 pub async fn refresh_if_due(
     app: &App,
     client: &dyn TokenRefresher,

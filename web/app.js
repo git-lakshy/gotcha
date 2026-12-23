@@ -59,7 +59,6 @@
 
   const day = new Intl.DateTimeFormat(undefined, { day: 'numeric', month: 'short' });
 
-  /* ---------- thumbnails, fetched with the token as they come into view ---------- */
   // A few at a time: the server limits how many requests it runs at once.
   const waiting = [];
   let fetching = 0;
@@ -184,7 +183,6 @@
       : query && data.more ? `Showing the best ${PAGE}. Add words to narrow it down.` : `${total} ${total === 1 ? 'reel' : 'reels'} shown.`;
   }
 
-  /* ---------- the map ---------- */
   function drawMap() {
     const box = map.getBoundingClientRect();
     if (!box.width) return;
@@ -280,7 +278,6 @@
     drawMap();
   }
 
-  /* ---------- controls ---------- */
   let typing;
   field.addEventListener('input', () => {
     clearTimeout(typing);

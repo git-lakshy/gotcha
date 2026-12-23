@@ -1,5 +1,3 @@
-//! Webhook server, bot commands, worker, REST API and web pages.
-
 pub mod api;
 pub mod background;
 pub mod bot;
@@ -30,10 +28,8 @@ use crate::{
     transcribe::Transcriber,
 };
 
-/// The most one database listing returns.
 pub const LIST_PAGE: u32 = 200;
 
-/// The outside world, behind traits so that tests can replace it.
 pub struct Services {
     /// Absent when Instagram is not configured; replies are then dropped.
     pub messenger: Option<Arc<dyn Messenger>>,
@@ -45,7 +41,6 @@ pub struct Services {
     pub transcriber: Arc<dyn Transcriber>,
 }
 
-/// Everything shared between the server, the worker and the background tasks.
 pub struct App {
     pub config: Config,
     pub db: Db,
@@ -53,9 +48,7 @@ pub struct App {
     pub signer: Option<signing::MediaSigner>,
     /// Signs the links to the private web page. Absent without Instagram.
     pub sessions: Option<signing::SessionSigner>,
-    /// Signalled when a job may be waiting.
     pub work: Notify,
-    /// Signalled when places may need geocoding.
     pub places: Notify,
     /// Makes "was this message handled?" and handling it one step.
     events: Mutex<()>,
@@ -66,7 +59,6 @@ pub struct App {
     compress: Semaphore,
 }
 
-/// Resolves once shutdown has been asked for, or can no longer be.
 pub async fn stopped(shutdown: &mut watch::Receiver<bool>) {
     // The borrowed value is dropped here: it must not be held across an await.
     let _ = shutdown.wait_for(|stop| *stop).await;
@@ -112,7 +104,6 @@ impl App {
         })
     }
 
-    /// Sends replies without making the caller wait.
     pub fn spawn_delivery(self: &Arc<Self>, replies: Vec<bot::Outgoing>) {
         if replies.is_empty() {
             return;
@@ -123,7 +114,6 @@ impl App {
         set.spawn(async move { bot::deliver(&app, replies).await });
     }
 
-    /// Waits for replies that are still being sent.
     pub async fn flush_deliveries(&self) {
         let mut set = std::mem::take(&mut *lock(&self.deliveries));
         while set.join_next().await.is_some() {}

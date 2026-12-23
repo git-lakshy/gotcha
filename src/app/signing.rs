@@ -7,7 +7,6 @@ use sha2::Sha256;
 /// Separates this key from every other use of the app secret.
 const DOMAIN: &[u8] = b"reel-bot/media-url/v1";
 
-/// How long a link handed to Instagram stays valid.
 pub const URL_TTL_SECS: i64 = 15 * 60;
 
 #[derive(Clone)]
@@ -20,7 +19,6 @@ fn keyed(key: &[u8]) -> Option<Hmac<Sha256>> {
     Hmac::<Sha256>::new_from_slice(key).ok()
 }
 
-/// A key of its own for each use of the app secret.
 fn derived(secret: &[u8], domain: &[u8]) -> Option<Hmac<Sha256>> {
     let mut mac = keyed(secret)?;
     mac.update(domain);
@@ -41,12 +39,10 @@ impl MediaSigner {
         Some(mac)
     }
 
-    /// `None` only if the signer could not be keyed.
     pub fn sign(&self, id: i64, exp: i64) -> Option<String> {
         Some(hex::encode(self.mac(id, exp)?.finalize().into_bytes()))
     }
 
-    /// True for an unexpired signature over exactly this id and expiry.
     pub fn verify(&self, id: i64, exp: i64, signature: &str, now: i64) -> bool {
         let Ok(bytes) = hex::decode(signature) else {
             return false;
@@ -64,7 +60,6 @@ impl MediaSigner {
     }
 }
 
-/// How long a web link works.
 pub const SESSION_TTL_SECS: i64 = 24 * 60 * 60;
 const SESSION_DOMAIN: &[u8] = b"reel-bot/web-session/v1";
 const MAX_TOKEN_BYTES: usize = 256;
@@ -98,7 +93,6 @@ impl SessionSigner {
         Some(format!("{exp}.{signature}.{sender}"))
     }
 
-    /// The sender and expiry of a genuine, unexpired token.
     pub fn verify<'t>(&self, token: &'t str, now: i64) -> Option<(&'t str, i64)> {
         if token.len() > MAX_TOKEN_BYTES {
             return None;

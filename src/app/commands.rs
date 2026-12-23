@@ -1,8 +1,5 @@
-//! What a text message asks for.
-
 use crate::types::{Category, truncate};
 
-/// Longest search text passed on.
 pub const MAX_QUERY_BYTES: usize = 200;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -10,7 +7,6 @@ pub enum Command {
     Help,
     Recent,
     Stats,
-    /// A link to the private web page.
     Web,
     Places(Option<String>),
     Send(i64),

@@ -1,5 +1,3 @@
-//! Which links are what. Parsing only: nothing here touches the network.
-
 use url::Url;
 
 const MAX_URL_BYTES: usize = 8192;
@@ -28,7 +26,6 @@ pub fn normalize(s: &str) -> Option<String> {
     ok.then(|| url.to_string())
 }
 
-/// The canonical form of a link to an Instagram reel or post, if `token` is one.
 pub fn instagram_link(token: &str) -> Option<String> {
     let token = token.trim_matches(|c: char| "<>()[]{}\"'“”‘’.,;:!".contains(c));
     let lower = token.get(..token.len().min(20))?.to_ascii_lowercase();

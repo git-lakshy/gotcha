@@ -1,7 +1,6 @@
 //! Instagram turns anything that looks like a web address or a mention into a
 //! tappable link, so text written by strangers must not contain either.
 
-/// Full stops that browsers accept between the parts of a domain name.
 fn is_dot(c: char) -> bool {
     matches!(c, '.' | '\u{2024}' | '\u{3002}' | '\u{ff0e}' | '\u{ff61}')
 }
@@ -38,7 +37,6 @@ fn is_label(c: char) -> bool {
         || (!c.is_ascii() && !c.is_whitespace() && !is_dot(c))
 }
 
-/// Whether the dot at `i` could join a name to a top-level domain.
 fn joins_domain(chars: &[char], i: usize) -> bool {
     let at = |j: usize| chars.get(j).copied();
     at(i).is_some_and(is_dot)
@@ -118,7 +116,6 @@ fn defang_token(token: &str) -> String {
     out
 }
 
-/// One line of text with URLs removed and bare domains broken apart.
 pub fn defang(line: &str) -> String {
     line.split(char::is_whitespace)
         .map(defang_token)

@@ -1,5 +1,3 @@
-//! Turns a reel's content into category, tags and places. Owned by the pipeline builder.
-
 pub mod claude;
 pub mod heuristic;
 
@@ -76,8 +74,6 @@ fn clean_region(s: Option<String>) -> Option<String> {
     (!none.contains(&s.to_lowercase().as_str())).then_some(s)
 }
 
-/// Bounds every field (lengths, counts), drops control characters and empty or
-/// duplicate entries, and lowercases tags and keywords.
 pub fn sanitize(extraction: Extraction) -> Extraction {
     let mut seen = HashSet::new();
     let places = extraction

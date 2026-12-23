@@ -1,5 +1,3 @@
-//! Text normalisation shared by indexing, place matching and search.
-
 use crate::app::text::one_line;
 
 /// Removes characters that are invisible inside words and settles the two encodings
@@ -32,7 +30,6 @@ pub(crate) fn searchable(s: &str) -> String {
     out
 }
 
-/// Case-insensitive comparison key with runs of white space collapsed.
 pub(crate) fn fold(s: &str) -> String {
     searchable(s)
         .to_lowercase()
@@ -41,7 +38,6 @@ pub(crate) fn fold(s: &str) -> String {
         .join(" ")
 }
 
-/// What the geocoder is asked for a place; `None` if it has no usable name.
 pub(crate) fn place_query(name: &str, city: Option<&str>, country: Option<&str>) -> Option<String> {
     let name = one_line(name, 200);
     if name.is_empty() {

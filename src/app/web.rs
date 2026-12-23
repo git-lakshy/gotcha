@@ -48,7 +48,6 @@ const HTML: &str = "text/html; charset=utf-8";
 const CSS: &str = "text/css; charset=utf-8";
 const JS: &str = "text/javascript; charset=utf-8";
 
-/// Everything served, by path. Nothing is read from disk while running.
 const ASSETS: [(&str, &str, &str); 11] = [
     ("/", HTML, include_str!("../../web/index.html")),
     ("/app", HTML, include_str!("../../web/app.html")),
@@ -71,7 +70,6 @@ const ASSETS: [(&str, &str, &str); 11] = [
     ),
 ];
 
-/// Reels per page of the library.
 const PAGE: usize = 24;
 const MAX_OFFSET: u32 = 10_000;
 const MAX_PINS: usize = 2000;

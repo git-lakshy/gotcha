@@ -73,7 +73,6 @@ impl Owner {
         }
     }
 
-    /// Removes the lock files of processes that ended without tidying up.
     pub fn sweep(&self) {
         let Some(database) = &self.database else {
             return;

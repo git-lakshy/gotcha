@@ -1,5 +1,3 @@
-//! Speech to text. Owned by the pipeline builder.
-
 use std::path::Path;
 
 use async_trait::async_trait;
@@ -21,8 +19,6 @@ impl Transcriber for NoTranscriber {
     }
 }
 
-/// `NoTranscriber` when `model` is `None`. Errors if a model is configured but cannot be used
-/// (missing file, or built without the `whisper` feature).
 pub fn build_transcriber(model: Option<&Path>) -> anyhow::Result<std::sync::Arc<dyn Transcriber>> {
     match model {
         None => Ok(std::sync::Arc::new(NoTranscriber)),
@@ -43,7 +39,6 @@ fn load(path: &Path) -> anyhow::Result<std::sync::Arc<dyn Transcriber>> {
     Ok(std::sync::Arc::new(whisper::Whisper::load(path)?))
 }
 
-/// The 16 kHz mono 16-bit PCM WAV files that `media::extract_audio` writes.
 #[cfg(any(feature = "whisper", test))]
 mod wav {
     /// Ten minutes: twice what `extract_audio` produces.

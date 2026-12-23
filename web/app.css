@@ -1,7 +1,3 @@
-/* Hallmark · shape: search, reel grid, pin map · genre: modern-minimal · theme: custom · job: try · idea: "Your saves as reels, your places as pins" · vibe: "same blue, built for finding"
- * paper: oklch(99.3% 0.004 258) · accent: oklch(50% 0.225 263) · display: League Spartan · body: Figtree · hero: none, the tool starts at once · nav: wordmark and link expiry · footer: none · imagery: the user's own thumbnails · signature: red pins
- * axes: light/geometric-sans/chromatic-blue · posture: committed · contrast: pass · fold: pass · v2.0.0 */
-/* Hallmark · pre-emit critique: P4 H4 E4 S4 R4 V4 · weakest: E, thumbnails set the look and vary */
 @import url("./base.css");
 
 main { max-width: var(--container); margin-inline: auto; padding: calc(var(--nav-h) + var(--space-lg)) var(--gutter) var(--space-2xl); }

@@ -1,10 +1,6 @@
-//! Full-text search. Owned by the storage builder.
-//!
-//! User text never reaches FTS5 as syntax: it is cut into words made of letters,
-//! marks and digits only, and each word is quoted.
-//!
-//! When nothing matches, misspelt words are corrected against the words that are
-//! actually indexed.
+//! Full-text search. User text never reaches FTS5 as syntax: it is cut into
+//! words of letters, marks and digits, and each word is quoted. When nothing
+//! matches, misspelt words are corrected against the indexed ones.
 
 use std::cmp::Reverse;
 
@@ -17,7 +13,6 @@ use crate::{
 
 #[derive(Debug, Clone, Default)]
 pub struct SearchQuery<'a> {
-    /// Raw user text; any characters are allowed.
     pub text: &'a str,
     pub category: Option<Category>,
 }
@@ -47,15 +42,12 @@ impl Db {
 const MAX_QUERY_BYTES: usize = 2000;
 const MAX_WORDS: usize = 16;
 const MAX_WORD_CHARS: usize = 64;
-/// Bounds on spelling correction: words tried, and indexed words looked at.
 const MAX_CORRECTIONS: usize = 4;
 const MAX_VOCABULARY: u32 = 100_000;
 /// Shorter words are one edit away from too many others.
 const MIN_CORRECTABLE: usize = 4;
-/// Long words may be two edits out.
 const LONG_WORD: usize = 8;
 
-/// Words that say how to search, not what for.
 const FILLER: &[&str] = &[
     "a",
     "about",
@@ -182,7 +174,6 @@ const PARTICLES: &[&str] = &[
 /// Filler that on its own asks to see everything.
 const BROWSE: &[&str] = &["all", "everything", "reel", "reels", "saved"];
 
-/// Two names for one city. People type either, and so do captions.
 const CITY_NAMES: &[(&str, &str)] = &[
     ("bengaluru", "bangalore"),
     ("chennai", "madras"),
@@ -218,9 +209,7 @@ fn is_count(words: &[String], at: usize) -> bool {
 
 #[derive(Debug, Default)]
 struct Parsed {
-    /// Words to match against the text.
     words: Vec<String>,
-    /// Category names found in the text.
     categories: Vec<Category>,
     filler: Vec<String>,
 }
@@ -252,7 +241,6 @@ impl Parsed {
         parsed
     }
 
-    /// Files a word that is not filler.
     fn add(&mut self, word: String, filter: Option<Category>) {
         match (filter, Category::parse(&word)) {
             // Already applied as a filter.
@@ -319,7 +307,6 @@ fn split_words(text: &str) -> Vec<String> {
     words
 }
 
-/// The word and its likely English singular or plural.
 fn variants(word: &str) -> Vec<String> {
     // The endings are ASCII, so words in other scripts are left as they are.
     let mut out = vec![word.to_string()];
@@ -380,8 +367,6 @@ fn matches_word(conn: &Connection, word: &str) -> anyhow::Result<bool> {
     Ok(found)
 }
 
-/// Edits (insert, delete, replace, swap neighbours) between two words, if no
-/// more than `max`.
 fn distance(a: &[char], b: &[char], max: usize) -> Option<usize> {
     if a.len().abs_diff(b.len()) > max {
         return None;
@@ -422,7 +407,6 @@ fn correct(
     parsed: &Parsed,
     filter: Option<Category>,
 ) -> anyhow::Result<Option<Parsed>> {
-    /// Fewer edits, then a longer common start, then more reels.
     type Rank = (usize, Reverse<usize>, Reverse<i64>);
     struct Unknown<'a> {
         word: &'a str,
@@ -509,7 +493,6 @@ fn correct(
     Ok(Some(corrected))
 }
 
-/// `,food,travel,`, or `None` when there is nothing to filter on.
 fn category_set(categories: &[Category]) -> Option<String> {
     if categories.is_empty() {
         return None;
@@ -518,8 +501,6 @@ fn category_set(categories: &[Category]) -> Option<String> {
     Some(format!(",{},", names.join(",")))
 }
 
-/// Ranked matches. With `categories`, a reel must be in one of them, or else match
-/// `mention`.
 fn matching(
     conn: &Connection,
     expression: &str,
@@ -553,7 +534,6 @@ fn newest(conn: &Connection, categories: Option<&str>, limit: u32) -> anyhow::Re
     )
 }
 
-/// All words, then any word.
 fn all_then_any(
     conn: &Connection,
     words: &[String],

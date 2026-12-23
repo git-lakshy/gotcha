@@ -27,20 +27,12 @@ const MAX_LINKS_PER_MESSAGE: usize = 10;
 /// Instagram accepts videos up to 25 MB.
 const SEND_MAX_BYTES: u64 = 25_000_000;
 const SEND_TIMEOUT: Duration = Duration::from_secs(60);
-/// The most one database listing returns.
 const PAGE: u32 = crate::app::LIST_PAGE;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Outgoing {
-    Text {
-        to: String,
-        text: String,
-    },
-    /// The stored video of a reel, which may need compressing first.
-    Video {
-        to: String,
-        reel_id: i64,
-    },
+    Text { to: String, text: String },
+    Video { to: String, reel_id: i64 },
 }
 
 fn text_to(to: &str, text: impl Into<String>) -> Outgoing {
@@ -118,7 +110,6 @@ fn unsent(sender: &str, message_id: &str) -> Fingerprint {
     Fingerprint::new(&["unsent", sender, message_id])
 }
 
-/// Records that a message was handled.
 fn handled(event: &InboundEvent) -> Fingerprint {
     let (sender, _, message_id) = parties(event);
     match event {
@@ -271,7 +262,6 @@ fn handle(app: &App, event: InboundEvent) -> anyhow::Result<Vec<Outgoing>> {
     }
 }
 
-/// Stores a shared attachment and says what became of it.
 fn save_media(app: &App, reel: &NewReel) -> anyhow::Result<String> {
     let url = reel.source_url.as_deref();
     Ok(match app.db.insert_reel(reel)? {
@@ -296,7 +286,6 @@ fn save_media(app: &App, reel: &NewReel) -> anyhow::Result<String> {
     })
 }
 
-/// The reply about a reel that was stored before this message.
 fn already_saved(
     app: &App,
     outcome: InsertOutcome,
@@ -453,7 +442,6 @@ fn run_command(app: &App, sender: &str, command: Command) -> anyhow::Result<Vec<
     Ok(vec![text_to(sender, reply)])
 }
 
-/// Newest reels that name a place, looking back as far as needed to fill a reply.
 fn reels_with_places(app: &App) -> anyhow::Result<Vec<Reel>> {
     let mut found = Vec::new();
     for page in 0..25 {
@@ -518,7 +506,6 @@ fn send_reel(app: &App, sender: &str, reel: &Reel) -> Outgoing {
     )
 }
 
-/// Sends replies in order. Failures are logged and go no further.
 pub async fn deliver(app: &App, outgoing: Vec<Outgoing>) {
     for item in outgoing {
         match item {
@@ -576,7 +563,6 @@ async fn send_video(app: &App, to: &str, reel_id: i64) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Makes sure what `/media/{id}` will serve is something Instagram accepts.
 async fn prepare_for_sending(
     app: &App,
     to: &str,

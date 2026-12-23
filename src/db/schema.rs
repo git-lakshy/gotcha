@@ -1,5 +1,3 @@
-//! Schema and migrations, versioned through `PRAGMA user_version`.
-
 use anyhow::bail;
 use rusqlite::{Connection, TransactionBehavior};
 

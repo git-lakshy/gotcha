@@ -9,7 +9,6 @@ use crate::{
     types::{Category, ExtractedPlace, Extraction, ExtractionInput, truncate},
 };
 
-/// Extraction without a network or a model.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct HeuristicExtractor;
 
@@ -20,7 +19,6 @@ impl Extractor for HeuristicExtractor {
     }
 }
 
-/// Words and phrases that point to a category, matched as whole words.
 const CATEGORIES: &[(Category, &str)] = &[
     (
         Category::Food,
@@ -104,7 +102,6 @@ const SYNONYMS: &[&str] = &[
     "gaana,song,music,गाना,गाने",
 ];
 
-/// Hashtags that say nothing about the content.
 const NOISE_TAGS: &[&str] = &[
     "reel",
     "reels",
@@ -214,7 +211,6 @@ fn hashtags(text: &str) -> impl Iterator<Item = String> {
         .filter(|t| !t.is_empty() && !NOISE_TAGS.contains(&t.as_str()))
 }
 
-/// Words that lead up to a name and mean nothing without it.
 const CONNECTORS: &[&str] = &[
     "at", "by", "with", "from", "in", "of", "to", "via", "on", "for", "and", "&", "ft", "ft.",
     "feat", "feat.", "follow", "cc", "-", "|", ":", "\u{2013}", "\u{2014}", "x", "@",
@@ -240,8 +236,6 @@ fn drop_connectors(kept: &mut Vec<String>, line_start: usize) {
     }
 }
 
-/// The text without hashtags, links or trailing mentions, and without its 📍
-/// lines unless `places` asks for them.
 fn prose(text: &str, places: bool) -> String {
     let mut kept: Vec<String> = Vec::new();
     for line in truncate(text, MAX_TEXT).lines() {
@@ -289,7 +283,6 @@ fn prose(text: &str, places: bool) -> String {
     kept.join(" ")
 }
 
-/// The first sentences of the text.
 fn summarise(text: &str, places: bool) -> String {
     let prose = prose(text, places);
     if prose.len() <= MAX_SUMMARY {
@@ -366,7 +359,6 @@ fn places(text: &str) -> impl Iterator<Item = ExtractedPlace> {
         .filter_map(|(_, after)| parse_place(after))
 }
 
-/// The keyword-rule result, already sanitised.
 pub(super) fn analyze(input: ExtractionInput<'_>) -> Extraction {
     let primary = words(&format!("{}\n{}", input.caption, input.note));
     let speech = words(input.transcript);

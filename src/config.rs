@@ -1,5 +1,3 @@
-//! Settings from the environment (and `.env`).
-
 use std::{collections::HashSet, net::SocketAddr, path::PathBuf};
 
 use anyhow::{Context, bail};
@@ -26,7 +24,6 @@ impl std::fmt::Debug for Secret {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LlmProvider {
     Anthropic,
-    /// Keyword rules; needs no API key.
     Heuristic,
 }
 
@@ -58,9 +55,7 @@ pub struct Config {
     pub geocoder_base_url: String,
     pub keep_videos: bool,
     pub max_video_bytes: u64,
-    /// Host suffixes media may be downloaded from.
     pub media_hosts: Vec<String>,
-    /// Absent when running offline commands.
     pub instagram: Option<InstagramConfig>,
 }
 

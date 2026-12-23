@@ -1,10 +1,8 @@
-//! Safe media download. Owned by the Instagram builder.
-//!
-//! The URL is untrusted, so the main threat is SSRF: a link that makes this
-//! machine talk to itself or its LAN. Three layers stop that. The URL must be
-//! https on an allowlisted domain name, every redirect is checked again the same
-//! way, and the DNS resolver used for the actual connection drops non-public
-//! addresses (so a name cannot be re-pointed between a check and the connect).
+//! Safe media download. The URL is untrusted, so the threat is SSRF: a link
+//! that makes this machine talk to itself or its LAN. It must be https on an
+//! allowlisted host, every redirect is checked the same way, and the resolver
+//! used to connect drops non-public addresses, so a name cannot be re-pointed
+//! between check and connect.
 //!
 //! No error from here contains a URL: CDN links carry signatures in the query.
 
@@ -39,7 +37,6 @@ pub enum MediaType {
 #[derive(Debug, Clone, Copy)]
 pub struct Downloaded {
     pub media_type: MediaType,
-    pub bytes: u64,
 }
 
 #[async_trait]
@@ -51,7 +48,6 @@ pub trait Fetcher: Send + Sync {
 
 const MAX_URL_BYTES: usize = 8 * 1024;
 const MAX_REDIRECTS: usize = 5;
-/// Enough leading bytes to recognise every accepted format.
 const SNIFF_BYTES: usize = 12;
 
 #[derive(Debug, Clone, Copy)]
@@ -135,7 +131,6 @@ impl Resolve for GuardedResolver {
     }
 }
 
-/// True only for addresses that are reachable across the public internet.
 fn is_public(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(ip) => is_public_v4(ip),
@@ -192,8 +187,6 @@ fn normalize_suffix(raw: &str) -> anyhow::Result<String> {
     Ok(suffix)
 }
 
-/// https only, allowlisted hosts (including redirects), public addresses only,
-/// size cap and timeouts.
 pub struct Downloader {
     client: reqwest::Client,
     suffixes: Vec<String>,
@@ -256,7 +249,6 @@ impl Downloader {
         })
     }
 
-    /// Applied to the first URL and to every redirect target.
     fn check_url(&self, url: &Url) -> Result<(), StageError> {
         let relaxed = self.relaxed.loopback_http();
         if url.scheme() != "https" && !(relaxed && url.scheme() == "http") {
@@ -390,7 +382,7 @@ impl Downloader {
         file.sync_all().await.map_err(local_error)?;
         drop(file);
         temp_path.persist(dest).map_err(|e| local_error(e.error))?;
-        Ok(Downloaded { media_type, bytes })
+        Ok(Downloaded { media_type })
     }
 }
 
@@ -403,7 +395,6 @@ impl Fetcher for Downloader {
     }
 }
 
-/// A rejection that retrying cannot change.
 fn refused(reason: &'static str) -> StageError {
     StageError::permanent(anyhow!(reason))
 }
@@ -613,7 +604,7 @@ mod tests {
             let dest = dir.path().join("out.bin");
             let got = relaxed().fetch(&on(&server, "/m"), &dest).await.unwrap();
             assert_eq!(got.media_type, expected);
-            assert_eq!(got.bytes, bytes.len() as u64);
+            assert_eq!(std::fs::metadata(&dest).unwrap().len(), bytes.len() as u64);
             assert_eq!(std::fs::read(&dest).unwrap(), bytes);
             let mode = std::fs::metadata(&dest).unwrap().permissions().mode();
             assert_eq!(mode & 0o777, 0o600);

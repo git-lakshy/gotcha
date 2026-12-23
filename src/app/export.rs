@@ -1,5 +1,3 @@
-//! Saved places as GeoJSON and KML.
-
 use serde_json::{Value, json};
 
 use crate::db::MapPlace;

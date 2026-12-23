@@ -27,11 +27,8 @@ const MAX_URL_BYTES: usize = 8 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AttachmentKind {
-    /// `ig_reel` or `reel`.
     Reel,
-    /// `ig_post`, `post` or the legacy `share`.
     Post,
-    /// A video file sent directly.
     Video,
 }
 
@@ -41,14 +38,11 @@ pub enum InboundEvent {
         sender_id: String,
         recipient_id: String,
         message_id: String,
-        /// Position among this message's attachments.
         index: u32,
         kind: AttachmentKind,
         url: Option<String>,
-        /// The reel's caption, if Instagram sent one.
         title: Option<String>,
         reel_video_id: Option<String>,
-        /// Text sent in the same message.
         note: Option<String>,
     },
     Text {
@@ -57,7 +51,6 @@ pub enum InboundEvent {
         message_id: String,
         text: String,
     },
-    /// The sender unsent a message.
     Deleted {
         sender_id: String,
         recipient_id: String,
@@ -71,7 +64,6 @@ pub enum InboundEvent {
     },
 }
 
-/// Checks `X-Hub-Signature-256` (`sha256=<hex>`) over the raw body in constant time.
 pub fn verify_signature(app_secret: &[u8], header: Option<&str>, body: &[u8]) -> bool {
     // An empty key would let anyone sign.
     if app_secret.is_empty() {
@@ -168,7 +160,6 @@ fn list<'a>(value: &'a Value, key: &str) -> &'a [Value] {
         .map_or(&[], Vec::as_slice)
 }
 
-/// Appends the events of one `{sender, recipient, message}` object, if any.
 fn parse_message(item: &Value, events: &mut Vec<InboundEvent>) {
     // Reactions, read receipts and postbacks have no `message`.
     let Some(message) = item.get("message").and_then(Value::as_object) else {

@@ -176,7 +176,6 @@ void main() {
     gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
 
     return {
-      count,
       free() { textures.forEach((t) => gl.deleteTexture(t)); gl.deleteProgram(program); },
       colors(list) { gl.uniform3fv(uniforms.colors, list.flat()); },
       set(slot, { a, b }) {

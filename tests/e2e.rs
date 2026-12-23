@@ -103,8 +103,8 @@ impl Fetcher for FakeFetcher {
             Some(path) => (path, MediaType::Image),
             None => (&self.video, MediaType::Video),
         };
-        let bytes = std::fs::copy(source, dest).map_err(StageError::transient)?;
-        Ok(Downloaded { media_type, bytes })
+        std::fs::copy(source, dest).map_err(StageError::transient)?;
+        Ok(Downloaded { media_type })
     }
 }
 
@@ -315,7 +315,7 @@ impl Harness {
     }
 
     async fn work(&self) -> Vec<String> {
-        worker::drain(&self.app).await.unwrap();
+        while worker::run_one(&self.app).await.unwrap() {}
         self.messenger.take()
     }
 
@@ -760,7 +760,7 @@ async fn a_panic_or_a_failed_reply_does_not_stop_the_worker() {
     h.deliver(OWNER, reel("m1", "1", "first")).await;
     h.deliver(OWNER, reel("m2", "2", "second")).await;
     *h.messenger.failing.lock().unwrap() = true;
-    worker::drain(&h.app).await.unwrap();
+    while worker::run_one(&h.app).await.unwrap() {}
     let statuses: Vec<ReelStatus> = [1, 2]
         .map(|id| h.app.db.get_reel(id).unwrap().unwrap().status)
         .to_vec();
@@ -1165,8 +1165,6 @@ fn command_line_adds_and_finds_a_local_video() {
     assert!(!dir.path().join("data/media/1.mp4").exists());
     assert!(run(&["list"]).contains("nothing found"));
 }
-
-// ---- regressions from the security audit and code review ----
 
 impl Harness {
     /// Stored webhook bodies that contain `needle`.

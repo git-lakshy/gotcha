@@ -449,12 +449,10 @@ async fn add(
 }
 
 enum Attached {
-    /// The file is in place; this is the job to run.
     Run(Job),
     Already(i64),
 }
 
-/// Gives a reel the staged file, if it has none.
 fn attach(
     app: &App,
     file: &Path,

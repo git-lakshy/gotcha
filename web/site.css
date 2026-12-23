@@ -1,11 +1,3 @@
-/* Hallmark · shape: pinned story over one dot field, reels that open into places, saved list, month pile on a blue floor · genre: playful · theme: custom · job: try · idea: "The reel you lost in the group chat comes back with a pin on it" · vibe: "bright blue, white, red pins, reels"
- * paper: oklch(99.3% 0.004 258) · accent: oklch(50% 0.225 263) · display: League Spartan · body: Figtree · hero: ask box beside a feed of living reels · nav: wordmark, three places, one button · footer: month pile of saved reels on blue with a count · imagery: the product, drawn as data · signature: a reel opens into its place, all of it dots
- * axes: light/geometric-sans/chromatic-blue · posture: committed, the owner asked for blue and white · contrast: pass · fold: pass · v2.0.0 */
-/* Hallmark · pre-emit critique: P4 H5 E4 S5 R4 V5 · weakest: P, map coordinates are approximate; the page calls it rough */
-/* Hallmark · finish-review: none in fresh context; checked in-thread from screenshots */
-/* Hallmark · waive 82 · dot clusters differ by month, pin and name, each one hoverable · the project's design rules require one mark per saved reel */
-/* Hallmark · waive 77 · each story section is paired with the dot canvas filling the other half · the picture is one fixed canvas, not an element inside the section */
-/* Hallmark · waive 79 · the reel feed runs beside the hero down to the fold · the ask box sits centred next to the moving reels */
 @import url("./base.css");
 
 html { scroll-behavior: smooth; }

@@ -1,5 +1,3 @@
-//! Place name to coordinates. Owned by the pipeline builder.
-
 use std::time::Duration;
 
 use anyhow::{Context, anyhow, bail};
@@ -27,7 +25,6 @@ const TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_QUERY_BYTES: usize = 300;
 const MAX_BODY_BYTES: usize = 256 * 1024;
 
-/// Start of the last request, shared by every instance in the process.
 static LAST_REQUEST: Mutex<Option<Instant>> = Mutex::const_new(None);
 
 impl Nominatim {

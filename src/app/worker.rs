@@ -34,7 +34,6 @@ const FRAME_COUNT: u32 = 8;
 const FRAME_MAX_SIDE: u32 = 896;
 const MAX_TRANSCRIPT_BYTES: usize = 20_000;
 
-/// Seconds to wait after the given attempt, or `None` to give up.
 pub fn retry_delay(attempts: u32) -> Option<i64> {
     match attempts {
         0 | 1 => Some(60),
@@ -46,13 +45,14 @@ pub fn retry_delay(attempts: u32) -> Option<i64> {
 }
 
 enum Done {
-    /// The reel was deleted meanwhile.
     Gone,
     /// Complete, with nothing to report: a link saved on its own.
     Silent,
     /// Filed; the sender is told if they have not been. `caption_only` means the
     /// media was unreadable.
-    Filed { caption_only: bool },
+    Filed {
+        caption_only: bool,
+    },
 }
 
 struct AbortOnDrop<T>(JoinHandle<T>);
@@ -67,7 +67,6 @@ fn db_error(e: anyhow::Error) -> StageError {
     StageError::Transient(e)
 }
 
-/// Claims and runs one due job. False if there was none.
 pub async fn run_one(app: &Arc<App>) -> anyhow::Result<bool> {
     let Some(job) = app.db.claim_job(now(), LEASE_SECS)? else {
         return Ok(false);
@@ -76,7 +75,6 @@ pub async fn run_one(app: &Arc<App>) -> anyhow::Result<bool> {
     Ok(true)
 }
 
-/// Runs a job this process has leased.
 pub async fn run_job(app: &Arc<App>, job: Job) -> anyhow::Result<()> {
     let before = app.db.get_reel(job.reel_id)?;
 
@@ -100,16 +98,6 @@ pub async fn run_job(app: &Arc<App>, job: Job) -> anyhow::Result<()> {
     settle(app, job, before.as_ref(), result).await
 }
 
-/// Runs jobs until none is due. Returns how many ran.
-pub async fn drain(app: &Arc<App>) -> anyhow::Result<usize> {
-    let mut count = 0;
-    while run_one(app).await? {
-        count += 1;
-    }
-    Ok(count)
-}
-
-/// Works until told to stop.
 pub async fn run(app: Arc<App>, mut shutdown: watch::Receiver<bool>) {
     while !*shutdown.borrow() {
         let step = run_one(&app);
@@ -259,7 +247,6 @@ fn same_reel(app: &App, reel: &Reel) -> Result<bool, StageError> {
         }))
 }
 
-/// Downloads the media and records it. `None` if the reel was deleted meanwhile.
 async fn download(app: &App, reel: &Reel, url: &str) -> Result<Option<String>, StageError> {
     let data = &app.config.data_dir;
     let part_rel = files::part_rel(reel.id);
@@ -351,7 +338,6 @@ async fn write_thumbnail(app: &App, id: i64, frames: &[Vec<u8>]) -> Option<Strin
     }
 }
 
-/// What is filed when no extractor result can be had.
 fn bare_extraction(reel: &Reel) -> Extraction {
     let text = [&reel.note, &reel.caption]
         .into_iter()

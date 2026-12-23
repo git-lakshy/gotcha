@@ -1,5 +1,3 @@
-//! Domain types shared by every module.
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Category {
@@ -38,7 +36,6 @@ impl Category {
         }
     }
 
-    /// Exact name, ignoring case and surrounding space.
     pub fn parse(s: &str) -> Option<Self> {
         let s = s.trim();
         Self::ALL
@@ -75,7 +72,6 @@ pub struct Reel {
     /// URL from Instagram (often a temporary CDN file) or a link the user pasted.
     pub source_url: Option<String>,
     pub caption: String,
-    /// Text the user sent along with the reel.
     pub note: String,
     pub transcript: String,
     pub summary: String,
@@ -97,7 +93,6 @@ pub struct Reel {
 pub struct NewReel {
     pub sender_id: String,
     pub message_id: String,
-    /// Position among the attachments of one message.
     pub attachment_index: u32,
     pub reel_video_id: Option<String>,
     pub source_url: Option<String>,
@@ -105,13 +100,11 @@ pub struct NewReel {
     pub note: String,
 }
 
-/// What an extractor learned about a reel.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Extraction {
     pub category: Category,
     pub summary: String,
     pub tags: Vec<String>,
-    /// Synonyms and related search words.
     pub keywords: Vec<String>,
     pub places: Vec<ExtractedPlace>,
 }
@@ -123,17 +116,15 @@ pub struct ExtractedPlace {
     pub country: Option<String>,
 }
 
-/// Everything known about a reel before extraction. All of it is untrusted.
+/// All of it is untrusted.
 #[derive(Debug, Clone, Copy)]
 pub struct ExtractionInput<'a> {
     pub caption: &'a str,
     pub note: &'a str,
     pub transcript: &'a str,
-    /// JPEG images in playback order.
     pub frames: &'a [Vec<u8>],
 }
 
-/// Cuts `s` to at most `max_bytes` without splitting a character.
 pub fn truncate(s: &str, max_bytes: usize) -> &str {
     if s.len() <= max_bytes {
         return s;
@@ -145,7 +136,6 @@ pub fn truncate(s: &str, max_bytes: usize) -> &str {
     &s[..end]
 }
 
-/// Current time in Unix seconds.
 pub fn now() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

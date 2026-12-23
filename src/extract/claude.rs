@@ -1,5 +1,3 @@
-//! Extraction with the Claude API.
-
 use std::time::Duration;
 
 use anthropic::{
@@ -134,7 +132,6 @@ fn output_schema() -> Value {
     })
 }
 
-/// Whether `model` is one of `ids`, possibly with a `-YYYYMMDD` suffix.
 fn is_one_of(model: &str, ids: &[&str]) -> bool {
     ids.iter().any(|id| {
         model.strip_prefix(id).is_some_and(|rest| {
@@ -296,7 +293,6 @@ struct Answer {
     places: Vec<ExtractedPlace>,
 }
 
-/// The text of the model that produced the reply.
 fn reply_text(message: &BetaMessage) -> String {
     let mut text = String::new();
     for block in &message.content {
@@ -327,7 +323,6 @@ fn classify(error: CallError) -> StageError {
                 // An exhausted balance can arrive as a plain 400.
                 || api.message().is_some_and(|m| m.contains("credit balance"))
         }
-        // Timeouts, lost connections, unreadable replies and local setup.
         _ => true,
     };
     let error = anyhow::Error::new(error).context("Claude API call failed");

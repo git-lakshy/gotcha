@@ -1,7 +1,5 @@
-/* Our own drawings, and the stippling that turns them into evenly spaced dots.
-
-   A layer is something drawn in a mask (opacity is ink density) plus how its
-   dots look and move. Places are drawn in a box 100 wide and 125 tall. */
+/* Our drawings, and the stippling that turns them into dots. Places are drawn
+   in a box 100 wide and 125 tall; opacity in a drawing is dot density. */
 const GotchaScenes = (() => {
   const BLUE = 0, INK = 1, RED = 2, BLACK = 3, WHITE = 4;
   const STILL = 0, FALL = 1, STEAM = 2, WATER = 3, SPRAY = 4, RAYS = 5, CLOUD = 6, PIN = 7, ROAD = 8, RING = 9, FEED = 10, BIRD = 11, PROGRESS = 12, PILE = 13;
@@ -12,7 +10,6 @@ const GotchaScenes = (() => {
   const rand = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
   const reseed = (n) => { seed = n; };
 
-  /* ---------- stippling ---------- */
   const CELL = 2;
   const off = document.createElement('canvas');
   const pen = off.getContext('2d', { willReadFrequently: true });
@@ -110,8 +107,7 @@ const GotchaScenes = (() => {
     return { a, b };
   }
 
-  /* ---------- moving a drawing from its own box to the screen ---------- */
-  // What a motion's two settings are, so they can move with the drawing.
+  // A motion's two settings move with the drawing.
   const settings = {
     [FALL]: ['y', 'len'], [STEAM]: ['y', 'len'], [FEED]: ['y', 'len'],
     [RAYS]: ['x', 'y'], [ROAD]: ['x', 'y'], [RING]: ['x', 'y'],
@@ -141,7 +137,6 @@ const GotchaScenes = (() => {
     });
   }
 
-  /* ---------- small drawing helpers ---------- */
   const poly = (g, points, close = true) => {
     g.beginPath();
     points.forEach(([x, y], i) => (i ? g.lineTo(x, y) : g.moveTo(x, y)));
@@ -160,7 +155,6 @@ const GotchaScenes = (() => {
   };
   const erase = (g, shape) => { g.save(); g.globalCompositeOperation = 'destination-out'; g.fillStyle = mask(1); shape(); g.fill(); g.restore(); };
 
-  /* ---------- a waterfall ---------- */
   const leftCliff = [[-2, 16], [8, 11], [19, 13], [27, 19], [39, 23], [36, 31], [39, 40], [35, 52], [37, 63], [33, 74], [34, 86], [24, 95], [-2, 101]];
   const rightCliff = [[102, 7], [88, 11], [77, 9], [69, 18], [61, 23], [64, 35], [61, 45], [66, 58], [63, 70], [67, 80], [66, 93], [80, 99], [102, 98]];
   const fallShape = [[39, 23], [61, 23], [62, 60], [63, 95], [37, 95], [38, 60]];
@@ -210,7 +204,7 @@ const GotchaScenes = (() => {
         g.beginPath(); g.moveTo(x - len / 2, y); g.lineTo(x + len / 2, y); g.stroke();
       }
     } },
-    { color: INK, draw: (g) => { // boulders, and someone to give it size
+    { color: INK, draw: (g) => { // boulders
       for (const [x, y, rx, ry] of [[14, 107, 11, 6], [25, 112, 6, 3.5], [85, 106, 12, 7], [74, 111, 5, 3]]) { g.fillStyle = shade(g, x, y - ry, x, y + ry, 0.95, 0.3); oval(g, x, y, rx, ry); g.fill(); }
     } },
     { color: BLACK, size: 1.6, weight: 2.2, draw: (g) => {
@@ -219,7 +213,6 @@ const GotchaScenes = (() => {
     } },
   ];
 
-  /* ---------- a plate of momos ---------- */
   const momos = [[31, 73, 12], [52, 68, 12.5], [73, 72, 12], [24, 88, 12], [47, 91, 13], [70, 87, 12.5]];
   function dumpling(g, x, y, r) {
     g.beginPath();
@@ -267,7 +260,6 @@ const GotchaScenes = (() => {
     } },
   ];
 
-  /* ---------- sunrise from a quiet hill ---------- */
   const far = [[-2, 70], [12, 60], [25, 68], [38, 62], [50, 71], [64, 60], [79, 51], [90, 63], [102, 58]];
   const mid = [[-2, 90], [16, 77], [33, 86], [48, 90], [66, 78], [84, 89], [102, 82]];
   const near = [[-2, 108], [18, 97], [36, 104], [56, 90], [70, 97], [86, 110], [102, 103]];
@@ -306,7 +298,7 @@ const GotchaScenes = (() => {
     { color: BLUE, kind: CLOUD, p: -8, q: 116, alpha: 0.7, weight: 1.2, draw: (g) => {
       for (const [x, y, rx, ry] of [[24, 79, 20, 3], [70, 75, 16, 2.4], [52, 95, 24, 3.4], [12, 99, 14, 2.6], [86, 96, 16, 3]]) { g.fillStyle = mask(0.4); oval(g, x, y, rx, ry); g.fill(); }
     } },
-    { color: BLACK, size: 1.6, weight: 2.4, draw: (g) => { // someone who got up early
+    { color: BLACK, size: 1.6, weight: 2.4, draw: (g) => { // person
       oval(g, 56, 81.4, 1.9, 1.9); g.fill();
       g.lineWidth = 2; g.beginPath(); g.moveTo(56, 84); g.lineTo(56, 87); g.moveTo(56, 86.5); g.lineTo(54, 90.5); g.moveTo(56, 86.5); g.lineTo(58, 90); g.stroke();
       g.lineWidth = 0.9; g.beginPath(); g.moveTo(58.6, 84); g.lineTo(60.4, 92); g.stroke();
@@ -319,7 +311,6 @@ const GotchaScenes = (() => {
 
   const PLACES = { waterfall, momo, sunrise };
 
-  /* ---------- a reel: the phone-shaped window a place arrives in ---------- */
   function frame({ x, y, w, h }) {
     const r = w * 0.09, rail = x + w * 0.9, u = w * 0.035;
     return [
@@ -349,7 +340,6 @@ const GotchaScenes = (() => {
     });
   }
 
-  /* ---------- a pin, made of dots like everything else ---------- */
   function pin(x, y, size, phase, count) {
     const dots = [], head = Math.round(count * 0.7), stem = Math.round(count * 0.2);
     const radius = 9 * size, cy = y - 25 * size;
@@ -366,5 +356,5 @@ const GotchaScenes = (() => {
     return dots;
   }
 
-  return { BLUE, INK, RED, BLACK, WHITE, STILL, WATER, SPRAY, RING, ROAD, FEED, PILE, PLACES, stipple, pack, place, shrink, frame, dust, pin, rand, reseed, mask };
+  return { BLUE, INK, RED, BLACK, WHITE, STILL, WATER, RING, ROAD, FEED, PILE, PLACES, stipple, pack, place, shrink, frame, dust, pin, rand, reseed, mask };
 })();

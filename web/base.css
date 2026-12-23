@@ -1,4 +1,3 @@
-/* gotcha design tokens and shared pieces. Source: ../CLAUDE.md "Design Taste". */
 :root {
   --space-2xs: 4px; --space-xs: 8px; --space-sm: 12px; --space-md: 16px; --space-lg: 24px; --space-xl: 40px; --space-2xl: 64px; --space-3xl: 96px;
   --text-xs: 0.875rem; --text-sm: 0.95rem; --text-md: 1.0625rem; --text-lg: 1.25rem; --text-title: 1.5rem;
@@ -7,7 +6,6 @@
   --container: 1440px; --gutter: clamp(1.25rem, 4.5vw, 4.5rem); --nav-h: 72px;
   --color-paper: oklch(99.3% 0.004 258);
   --color-paper-2: oklch(96.5% 0.017 258);
-  --color-paper-3: oklch(92% 0.04 258);
   --color-ink: oklch(22% 0.055 265);
   --color-ink-2: oklch(36% 0.045 265);
   --color-muted: oklch(50% 0.04 262);
@@ -37,7 +35,6 @@ p { margin: 0; text-wrap: pretty; }
 button, input, select { font: inherit; color: inherit; }
 input { caret-color: var(--color-accent); }
 [hidden] { display: none !important; }
-.visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 
 .bar { position: fixed; top: 0; left: 0; right: 0; height: var(--nav-h); z-index: var(--z-sticky-nav); background: var(--color-paper); display: flex; align-items: center; gap: var(--space-lg); padding-inline: var(--gutter); }
 .mark { font-family: var(--font-display); font-weight: 800; font-size: var(--text-title); color: var(--color-accent); text-decoration: none; margin-right: auto; padding-top: var(--space-2xs); }

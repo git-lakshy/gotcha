@@ -1,5 +1,3 @@
-//! Making untrusted text fit for replies and logs.
-
 use crate::{defang::defang, types::truncate};
 
 /// One line of at most `max_bytes`: control characters and runs of space become
@@ -26,7 +24,6 @@ pub fn reply_line(s: &str, max_bytes: usize) -> String {
     one_line(&defang(&one_line(s, s.len())), max_bytes)
 }
 
-/// Cuts to at most `max_bytes`, marking the cut with "...".
 pub fn ellipsize(s: &str, max_bytes: usize) -> String {
     if s.len() <= max_bytes {
         return s.to_string();

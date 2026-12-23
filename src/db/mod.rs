@@ -1,7 +1,4 @@
-//! SQLite storage and job queue. Owned by the storage builder.
-//!
-//! All methods are synchronous and short. `Db` is cheap to clone.
-//! Search lives in `crate::search` as another `impl Db` block.
+//! SQLite storage and job queue. All methods are synchronous and short.
 
 mod lease;
 mod schema;
@@ -25,7 +22,6 @@ use crate::types::{
     Category, ExtractedPlace, Extraction, NewReel, Place, Reel, ReelStatus, now, truncate,
 };
 
-/// Upper bound for every `limit` argument.
 pub(crate) const MAX_LIMIT: u32 = 200;
 
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
@@ -38,7 +34,6 @@ const MAX_TAGS: usize = 64;
 const MAX_KEYWORDS: usize = 128;
 const MAX_PLACES: usize = 50;
 const MAX_ERROR: usize = 2000;
-/// All the words sent about one reel, together.
 const MAX_NOTE: usize = 4000;
 /// Stored webhooks are a debugging aid: whichever limit is hit, the oldest go.
 pub const MAX_RAW_ROWS: usize = 2000;
@@ -71,7 +66,6 @@ pub struct Job {
     pub attempts: u32,
 }
 
-/// What a delete or an unsend removed.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Deleted {
     pub count: usize,
@@ -83,7 +77,6 @@ pub struct Deleted {
     pub rewritten: usize,
 }
 
-/// What became of a job that was closed.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Closed {
     /// False if the reel was deleted or queued again meanwhile.
@@ -92,7 +85,6 @@ pub struct Closed {
     pub notify: bool,
 }
 
-/// The result of asking for one particular reel's job.
 #[derive(Debug, Clone, Copy)]
 pub enum Taken {
     Job(Job),
@@ -151,6 +143,7 @@ impl Db {
         Self::init(conn, Some(path))
     }
 
+    #[cfg(test)]
     pub fn open_in_memory() -> anyhow::Result<Self> {
         Self::init(Connection::open_in_memory()?, None)
     }
@@ -243,7 +236,6 @@ impl Db {
         })
     }
 
-    /// Leases the job of a reel that was just queued.
     fn lease_reel(
         &self,
         tx: &Transaction<'_>,
@@ -264,12 +256,10 @@ impl Db {
         })
     }
 
-    /// Whether the process that goes by `owner` may still be running.
     pub fn owner_alive(&self, owner: &str) -> bool {
         self.owner.is_alive(owner)
     }
 
-    /// Identifies this process in leases and temporary file names.
     pub fn owner_id(&self) -> &str {
         &self.owner.id
     }
@@ -318,7 +308,6 @@ impl Db {
         load_reels(&conn, &ids)
     }
 
-    /// Reels with a place whose city, country or name matches, ignoring case.
     pub fn by_place(&self, query: &str, limit: u32) -> anyhow::Result<Vec<Reel>> {
         let needle = text::fold(truncate(query, MAX_TERM));
         if needle.is_empty() {
@@ -525,7 +514,6 @@ impl Db {
         })
     }
 
-    /// Frees the leases of processes that no longer run.
     fn reap(&self, tx: &Transaction<'_>) -> anyhow::Result<()> {
         let owners: Vec<String> = {
             let mut stmt = tx.prepare(
@@ -713,6 +701,7 @@ impl Db {
         Ok(found)
     }
 
+    #[cfg(test)]
     pub fn geocode_cache_put(
         &self,
         query: &str,
@@ -808,7 +797,6 @@ impl Db {
         })
     }
 
-    /// Deletes raw events received before `cutoff`.
     pub fn purge_raw_events(&self, cutoff: i64) -> anyhow::Result<()> {
         self.lock()
             .execute("DELETE FROM raw_events WHERE received_at < ?1", [cutoff])?;
@@ -1159,7 +1147,6 @@ fn put_pairs(tx: &Transaction<'_>, pairs: &[(&str, &str)]) -> anyhow::Result<()>
     Ok(())
 }
 
-/// Removes every stored webhook that quotes a message id.
 fn purge_message(tx: &Transaction<'_>, message_id: &str) -> anyhow::Result<usize> {
     if message_id.is_empty() {
         return Ok(0);
@@ -1174,7 +1161,6 @@ fn purge_message(tx: &Transaction<'_>, message_id: &str) -> anyhow::Result<usize
     )?)
 }
 
-/// Drops cached lookups that no remaining place would ask for.
 fn prune_geocode_cache(tx: &Transaction<'_>) -> anyhow::Result<()> {
     let used: HashSet<String> = {
         let mut stmt = tx.prepare("SELECT name, city, country FROM places")?;
@@ -1354,7 +1340,6 @@ fn clean(s: Option<&str>) -> Option<String> {
     non_empty(s).map(|s| truncate(s, MAX_TERM).to_string())
 }
 
-/// Trims, drops blanks and case-insensitive repeats, and bounds the list.
 fn clean_terms(terms: &[String], max: usize) -> Vec<String> {
     let mut seen = HashSet::new();
     terms

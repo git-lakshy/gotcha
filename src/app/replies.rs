@@ -12,7 +12,6 @@ use super::{
 };
 
 pub const MAX_REPLY_BYTES: usize = 990;
-/// How many results one reply shows.
 pub const MAX_RESULTS: usize = 5;
 const MAX_LINK_BYTES: usize = 200;
 const SUMMARY_BYTES: usize = 100;
@@ -52,7 +51,6 @@ fn link_of(reel: &Reel) -> Option<String> {
         .filter(|l| l.len() <= MAX_LINK_BYTES)
 }
 
-/// The summary, or whatever text there is while there is no summary.
 pub fn describe(reel: &Reel, max_bytes: usize) -> String {
     // Every word here came from a stranger, or from a model reading one.
     let summary = reply_line(&reel.summary, max_bytes);
@@ -73,7 +71,6 @@ pub fn describe(reel: &Reel, max_bytes: usize) -> String {
     }
 }
 
-/// "#id category - summary", with the link on a second line if there is one.
 pub fn entry(reel: &Reel) -> String {
     let mut out = format!(
         "#{} {} - {}",
@@ -88,7 +85,6 @@ pub fn entry(reel: &Reel) -> String {
     out
 }
 
-/// A header followed by as many whole entries as fit.
 pub fn list(header: &str, reels: &[Reel]) -> String {
     let mut out = header.to_string();
     let mut shown = 0;
@@ -159,7 +155,6 @@ pub fn stats(stats: &Stats) -> String {
     ellipsize(&out, MAX_REPLY_BYTES)
 }
 
-/// One line per place, newest reel first.
 pub fn places(reels: &[Reel]) -> String {
     let mut out = String::from("Places you saved:");
     for reel in reels {
@@ -183,7 +178,6 @@ pub fn places(reels: &[Reel]) -> String {
     out
 }
 
-/// Sent when a reel has been processed.
 pub fn processed(reel: &Reel, caption_only: bool) -> String {
     let mut out = format!("Filed {}", entry(reel));
     if caption_only {
