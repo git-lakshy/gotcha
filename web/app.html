@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Your library, gotcha</title>
+<link rel="icon" href="assets/pin.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Figtree:wght@400..700&amp;family=League+Spartan:wght@800&amp;display=swap">
+<link rel="stylesheet" href="assets/app.css">
+<script defer src="assets/map.js"></script>
+<script defer src="assets/app.js"></script>
+</head>
+<body>
+<header class="bar">
+  <a class="mark" href="./">gotcha</a>
+  <span class="expires meta"></span>
+</header>
+<main>
+  <h1>Your library</h1>
+  <noscript><p>This page needs JavaScript. In the chat, type recent to see your latest reels.</p></noscript>
+
+  <section class="gate" hidden>
+    <p class="gate-text" role="alert"></p>
+    <button type="button" class="btn retry" hidden>Try again</button>
+  </section>
+
+  <div class="library" hidden>
+    <div class="tools">
+      <form class="ask" role="search">
+        <input type="search" name="q" autocomplete="off" placeholder="food in Bengaluru" aria-label="What do you remember?" maxlength="200">
+        <button class="btn" type="submit">Find</button>
+      </form>
+      <div class="chips" role="group" aria-label="Category"></div>
+    </div>
+    <p class="status meta" role="status"></p>
+    <div class="split">
+      <div>
+        <ul class="cards"></ul>
+        <div class="more" hidden><button type="button" class="btn btn--quiet">Show more</button></div>
+      </div>
+      <aside class="places" aria-label="Places">
+        <canvas class="map" role="img" aria-label="Map of your saved places"></canvas>
+        <p class="map-note meta">Rough map. Pick a pin.</p>
+        <ul class="pinned"></ul>
+      </aside>
+    </div>
+  </div>
+</main>
+</body>
+</html>

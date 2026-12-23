@@ -1,0 +1,61 @@
+/* gotcha design tokens and shared pieces. Source: ../CLAUDE.md "Design Taste". */
+:root {
+  --space-2xs: 4px; --space-xs: 8px; --space-sm: 12px; --space-md: 16px; --space-lg: 24px; --space-xl: 40px; --space-2xl: 64px; --space-3xl: 96px;
+  --text-xs: 0.875rem; --text-sm: 0.95rem; --text-md: 1.0625rem; --text-lg: 1.25rem; --text-title: 1.5rem;
+  --text-section: clamp(2.25rem, 3.6vw + 1rem, 4rem); --text-display: clamp(2.75rem, 5.4vw + 1rem, 5.5rem);
+  --ease-out: cubic-bezier(.23, 1, .32, 1); --dur-press: 160ms; --dur-short: 200ms;
+  --container: 1440px; --gutter: clamp(1.25rem, 4.5vw, 4.5rem); --nav-h: 72px;
+  --color-paper: oklch(99.3% 0.004 258);
+  --color-paper-2: oklch(96.5% 0.017 258);
+  --color-paper-3: oklch(92% 0.04 258);
+  --color-ink: oklch(22% 0.055 265);
+  --color-ink-2: oklch(36% 0.045 265);
+  --color-muted: oklch(50% 0.04 262);
+  --color-rule: oklch(86% 0.03 258);
+  --color-accent: oklch(50% 0.225 263);
+  --color-accent-deep: oklch(36% 0.17 264);
+  --color-accent-ink: oklch(99.3% 0.004 258);
+  --color-focus: oklch(50% 0.225 263);
+  --color-pin: oklch(59% 0.23 27);
+  --color-stem: oklch(14% 0.01 265);
+  --font-display: "League Spartan", "Arial Narrow", ui-sans-serif, sans-serif;
+  --font-body: "Figtree", ui-sans-serif, system-ui, sans-serif;
+  --radius-card: 18px; --radius-pill: 99px; --rule-hair: 1px;
+  --z-raised: 10; --z-sticky-nav: 300; --z-tooltip: 600;
+}
+@media (max-width: 40rem) { :root { --gutter: 20px; --nav-h: 60px; } }
+
+*, *::before, *::after { box-sizing: border-box; }
+html, body { overflow-x: clip; }
+html { scrollbar-color: var(--color-muted) var(--color-paper); scroll-padding-top: var(--nav-h); }
+body { margin: 0; background: var(--color-paper); color: var(--color-ink); font-family: var(--font-body); font-size: var(--text-md); line-height: 1.55; -webkit-font-smoothing: antialiased; }
+::selection { background: color-mix(in oklab, var(--color-accent) 24%, transparent); color: var(--color-ink); }
+:focus-visible { outline: 2px solid var(--color-focus); outline-offset: 3px; }
+a { color: inherit; text-underline-offset: 0.18em; }
+h1, h2 { margin: 0; font-family: var(--font-display); font-weight: 800; letter-spacing: -0.015em; line-height: 1; overflow-wrap: break-word; min-width: 0; text-wrap: balance; }
+p { margin: 0; text-wrap: pretty; }
+button, input, select { font: inherit; color: inherit; }
+input { caret-color: var(--color-accent); }
+[hidden] { display: none !important; }
+.visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
+.bar { position: fixed; top: 0; left: 0; right: 0; height: var(--nav-h); z-index: var(--z-sticky-nav); background: var(--color-paper); display: flex; align-items: center; gap: var(--space-lg); padding-inline: var(--gutter); }
+.mark { font-family: var(--font-display); font-weight: 800; font-size: var(--text-title); color: var(--color-accent); text-decoration: none; margin-right: auto; padding-top: var(--space-2xs); }
+.meta { color: var(--color-muted); font-size: var(--text-sm); }
+
+.btn { display: inline-flex; align-items: center; justify-content: center; min-height: 48px; padding: 0 var(--space-lg); border-radius: var(--radius-pill); border: 2px solid var(--color-accent); background: var(--color-accent); color: var(--color-accent-ink); font-weight: 600; text-decoration: none; cursor: pointer; white-space: nowrap; transition: transform var(--dur-press) var(--ease-out), background-color var(--dur-short), border-color var(--dur-short); }
+.btn:hover { background: var(--color-accent-deep); border-color: var(--color-accent-deep); }
+.btn:active { transform: scale(0.97); }
+.btn:disabled { opacity: 0.55; cursor: not-allowed; }
+.btn--quiet { background: var(--color-paper); color: var(--color-accent); }
+.btn--quiet:hover { background: var(--color-paper-2); border-color: var(--color-accent); }
+
+.ask { display: flex; flex-wrap: wrap; gap: var(--space-xs); }
+.ask input { flex: 1 1 13rem; min-width: 0; min-height: 52px; padding: 0 var(--space-lg); border-radius: var(--radius-pill); border: 2px solid var(--color-muted); background: var(--color-paper); }
+.ask input:focus-visible { outline-offset: -4px; }
+.ask .btn { min-height: 52px; }
+
+@media (prefers-reduced-motion: reduce) {
+  html { scroll-behavior: auto; }
+  .btn { transition: none; }
+}
