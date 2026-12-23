@@ -14,21 +14,19 @@
     meta: li.querySelector('.meta').textContent,
     cat: li.dataset.cat, month: +li.dataset.month, place: li.dataset.place || '',
     lat: +li.dataset.lat || 0, lon: +li.dataset.lon || 0,
-    words: `${li.querySelector('.title').textContent} ${li.dataset.words} ${li.dataset.cat} ${li.dataset.place || ''}`.toLowerCase(),
   })).reverse(); // oldest first, the order they were saved
-  const CATS = ['food', 'travel', 'shopping', 'fitness', 'tech', 'learning', 'entertainment', 'other'];
   const MONTHS = ['July', 'August', 'September', 'October', 'November', 'December'];
   const newestFood = reels.filter((r) => r.cat === 'food' && r.place).slice(-5).reverse();
   const GEM = { place: 'Makalidurga', lat: 13.43, lon: 77.507 };
   const CAPTIONS = { waterfall: 'go when it rains', momo: 'these momos, trust me', sunrise: '4 am start, worth it' };
 
-  const NAMES = ['feed', 'falls-reel', 'falls', 'momo-reel', 'momo', 'sun-reel', 'sunrise', 'food', 'gem', 'pile', 'ask-a', 'ask-b'];
+  const NAMES = ['feed', 'falls-reel', 'falls', 'momo-reel', 'momo', 'sun-reel', 'sunrise', 'food', 'gem', 'pile'];
   const SLOT = Object.fromEntries(NAMES.map((n, i) => [n, i]));
 
   let W = 0, H = 0, N = 0, dpr = 1, narrow = false, stage, field = null;
   let built = [], marks = [], places = {}, pile = [];
   let from = 0, to = 0, mix = 1, time = 2, progress = 0, poured = 0;
-  let asked = null, askSlot = SLOT['ask-a'], covered = false;
+  let covered = false;
   let paused = still.matches, running = false, last = 0, slow = 0;
   const pointer = { x: -999, y: -999, strength: 0, tx: -999, ty: -999, on: 0 };
 
@@ -171,20 +169,6 @@
     return { dots, tags: name([gem], others) };
   }
 
-  function answer(hit) {
-    if (hit.reels.some((r) => r.place && GotchaMap.inside(r, GotchaMap.CITY))) return cityMap(hit.reels);
-    S.reseed(37);
-    const word = { count: Math.round(N * 0.3), size: 1.8, draw: (g) => {
-      g.textAlign = 'center'; g.textBaseline = 'middle';
-      let size = stage.h * 0.3;
-      g.font = `800 ${size}px ${DISPLAY}`;
-      size *= Math.min(1, (stage.w * 0.94) / g.measureText(hit.word).width);
-      g.font = `800 ${size}px ${DISPLAY}`;
-      g.fillText(hit.word, stage.x + stage.w / 2, stage.y + stage.h / 2);
-    } };
-    return { dots: S.stipple([word], N, around()) };
-  }
-
   function heap() {
     const left = narrow ? 14 : W * 0.34, width = W - left - (narrow ? 14 : 60);
     const base = H - 74, col = width / MONTHS.length, across = narrow ? 1 : 2;
@@ -234,7 +218,7 @@
 
   function ensure(slot) {
     if (built[slot]) return;
-    const made = slot >= SLOT['ask-a'] ? answer(asked) : BUILD[NAMES[slot]]();
+    const made = BUILD[NAMES[slot]]();
     field.set(slot, S.pack(made.dots));
     marks[slot] = made.tags || [];
     built[slot] = true;
@@ -289,7 +273,7 @@
   function wanted() {
     let found = anchors[0];
     for (const a of anchors) if (scrollY >= a.at) found = a;
-    return found.slot === SLOT.feed && asked ? askSlot : found.slot;
+    return found.slot;
   }
 
   function wake() {
@@ -308,7 +292,7 @@
     const want = wanted();
     if (want !== to) {
       if (mix >= 1) { ensure(want); from = to; to = want; mix = 0; }
-      else if (want === from) { ensure(want); [from, to] = [to, from]; mix = 1 - mix; } // turn back; ensure, since a new question may have replaced it
+      else if (want === from) { [from, to] = [to, from]; mix = 1 - mix; } // turn back
     }
     // A shape change takes 1.7s; hurry if the reader has already moved on.
     mix = calm ? 1 : Math.min(1, mix + (dt / 1.7) * (want !== to ? 3 : 1));
@@ -385,47 +369,8 @@
     wake();
   }
 
-  const form = document.querySelector('.ask'), input = form.querySelector('input');
-  const found = document.querySelector('.found'), note = document.querySelector('.note');
-  const FILLER = new Set(['a', 'an', 'the', 'me', 'my', 'show', 'find', 'get', 'in', 'near', 'for', 'of', 'to', 'best', 'top', 'good', 'spot', 'spots', 'place', 'places', 'reel', 'reels', '5']);
-  const CATEGORIES = new Set(CATS);
-
-  function ask(text) {
-    const words = text.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((w) => w && !FILLER.has(w)).map((w) => (w === 'bangalore' || w === 'blr' ? 'bengaluru' : w));
-    if (!words.length) return { words, hits: [] };
-    const hits = reels.filter((r) => words.every((w) => (CATEGORIES.has(w) ? r.cat === w : r.words.includes(w)))).reverse();
-    return { words, hits };
-  }
-
-  form.addEventListener('submit', (e) => {
-    e.preventDefault();
-    const text = input.value.trim() || input.placeholder;
-    input.value = text;
-    const { words, hits } = ask(text);
-    const shown = hits.slice(0, 5); // one reply holds five
-    found.replaceChildren(...shown.map((r) => {
-      const li = document.createElement('li');
-      for (const [cls, value] of [['title', r.title], ['meta', r.place || r.cat]]) { const s = document.createElement('span'); s.className = cls; s.textContent = value; li.append(s); }
-      return li;
-    }));
-    note.textContent = !hits.length ? 'Nothing kept under that. Try food, weekend or coffee.' : hits.length > 5 ? `${hits.length} kept. Here are the newest five.` : `${hits.length} kept.`;
-    const word = words.find((w) => !CATEGORIES.has(w) && w !== 'bengaluru') || words[0] || '';
-    asked = shown.length ? { reels: shown, word: word.slice(0, 14) } : null;
-    if (!field) return;
-    // Draw into the slot that is not on screen, so the change can flow.
-    askSlot = to === SLOT['ask-a'] ? SLOT['ask-b'] : SLOT['ask-a'];
-    built[askSlot] = false;
-    if (narrow) { // the answers made the words taller, so the picture moves too
-      layout();
-      if (asked) { ensure(SLOT.feed); from = SLOT.feed; mix = 0; }
-    }
-    wake();
-  });
-
   hold.textContent = paused ? 'Play' : 'Pause';
   hold.addEventListener('click', () => { paused = !paused; hold.textContent = paused ? 'Play' : 'Pause'; wake(); });
-  document.querySelector('.show-all').addEventListener('click', (e) => { document.querySelector('.kept').classList.add('all'); e.target.parentElement.hidden = true; measureSections(); onScroll(); });
-
   function tell(e) {
     const d = to === SLOT.pile && pile.find((d, i) => i < poured && Math.hypot(e.clientX - d.x, e.clientY - d.y) <= d.rad + 3);
     tip.hidden = !d;
@@ -440,7 +385,6 @@
   }, { passive: true });
   addEventListener('click', (e) => { if (!e.target.closest('a, button, input')) tell(e); });
   document.addEventListener('pointerleave', () => { pointer.on = 0; wake(); });
-  for (const link of document.querySelectorAll('a[data-ask]')) link.addEventListener('click', () => setTimeout(() => input.focus({ preventScroll: true })));
 
   let queued = false;
   addEventListener('scroll', () => {
