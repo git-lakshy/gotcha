@@ -97,8 +97,12 @@ ALTER TABLE jobs ADD COLUMN lease_owner TEXT;
 CREATE VIRTUAL TABLE reels_vocab USING fts5vocab(reels_fts, 'row');
 "#;
 
+const V3: &str = "
+CREATE TABLE waitlist (contact TEXT PRIMARY KEY, added_at INTEGER NOT NULL);
+";
+
 /// Append only; never edit a released entry.
-const MIGRATIONS: &[&str] = &[V1, V2];
+const MIGRATIONS: &[&str] = &[V1, V2, V3];
 
 pub(super) fn migrate(conn: &mut Connection) -> anyhow::Result<()> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;

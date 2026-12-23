@@ -39,6 +39,9 @@ const MAX_NOTE: usize = 4000;
 pub const MAX_RAW_ROWS: usize = 2000;
 pub const MAX_RAW_BYTES: usize = 16 * 1024 * 1024;
 
+/// Anyone can join, so the list has a ceiling.
+const WAITLIST_MAX: i64 = 10_000;
+
 #[derive(Clone)]
 pub struct Db {
     conn: Arc<Mutex<Connection>>,
@@ -756,6 +759,38 @@ impl Db {
             params![query, lat, lon, place_id],
         )?;
         Ok(())
+    }
+
+    /// Adds a contact, once. False if the list is full and it is not on it.
+    pub fn join_waitlist(&self, contact: &str, now: i64) -> anyhow::Result<bool> {
+        self.write(|tx| {
+            tx.execute(
+                "INSERT OR IGNORE INTO waitlist (contact, added_at)
+                 SELECT ?1, ?2 WHERE (SELECT COUNT(*) FROM waitlist) < ?3",
+                params![contact, now, WAITLIST_MAX],
+            )?;
+            Ok(tx.query_row(
+                "SELECT EXISTS (SELECT 1 FROM waitlist WHERE contact = ?1)",
+                [contact],
+                |r| r.get(0),
+            )?)
+        })
+    }
+
+    /// Everyone waiting, first come first.
+    pub fn waitlist(&self) -> anyhow::Result<Vec<String>> {
+        let conn = self.lock();
+        let mut statement =
+            conn.prepare("SELECT contact FROM waitlist ORDER BY added_at, rowid")?;
+        let rows = statement.query_map([], |r| r.get(0))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    pub fn leave_waitlist(&self, contact: &str) -> anyhow::Result<bool> {
+        let removed =
+            self.write(|tx| Ok(tx.execute("DELETE FROM waitlist WHERE contact = ?1", [contact])?))?;
+        self.flush_deleted(removed);
+        Ok(removed > 0)
     }
 
     pub fn kv_get(&self, key: &str) -> anyhow::Result<Option<String>> {
