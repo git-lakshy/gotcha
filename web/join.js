@@ -24,7 +24,7 @@
 
   const S = GotchaScenes;
   const canvas = document.querySelector('canvas.field'), hold = document.querySelector('.hold');
-  const steps = [...document.querySelectorAll('.steps li')];
+  const caption = document.querySelector('.steps'), steps = [...caption.children];
   const still = matchMedia('(prefers-reduced-motion: reduce)');
   const style = getComputedStyle(document.documentElement);
   // How long each picture stays, in seconds. The last one is the flight.
@@ -112,8 +112,13 @@
     dpr = Math.min(devicePixelRatio || 1, 1.75);
     const nav = document.querySelector('.bar').offsetHeight;
     stage = W < 900
-      ? { x: 18, y: nav + 54, w: W - 36, h: Math.max(130, H * 0.34 - 62) }
-      : { x: W > 1440 ? W / 2 + 30 : W * 0.5, y: nav + 26, w: Math.min(W * 0.455, 660), h: H - nav - 64 };
+      // On a phone the picture takes whatever the words leave above them.
+      ? { x: 18, y: nav + 54, w: W - 36, h: Math.max(120, document.querySelector('.copy').getBoundingClientRect().top + scrollY - nav - 104) }
+      : { x: W > 1440 ? W / 2 + 30 : W * 0.5, y: nav + 26, w: Math.min(W * 0.455, 660), h: H - nav - 112 };
+    // The line under the picture says what the picture is doing.
+    caption.classList.add('under');
+    caption.style.transform = `translate(${stage.x}px, ${stage.y + stage.h + 14}px)`;
+    caption.style.width = `${stage.w}px`;
     const count = 2048 * (W < 600 ? 6 : 10);
     if (!field || count !== N) { field?.free(); N = count; field = GotchaField.create(canvas, N, HOLD.length); }
     if (!field) { hold.hidden = true; return; }

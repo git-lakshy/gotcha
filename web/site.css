@@ -71,13 +71,25 @@ h2 { font-size: var(--text-section); }
 }
 @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } .tags { transition: none; } }
 
-/* The waitlist page: one screen, the story told in three lines beside it. */
-.join .copy > p { max-width: 34ch; }
-.steps { list-style: none; margin: 0; padding: 0; }
-.steps li { padding-block: var(--space-2xs); border-top: var(--rule-hair) solid var(--color-rule); color: var(--color-muted); }
-.steps li[aria-current="step"] { color: var(--color-accent); font-weight: 600; }
-.join .copy p.meta { font-size: var(--text-sm); }
+/* The waitlist page: one screen, one field, the story told under the picture. */
+.join .copy { gap: var(--space-xl); }
+.join .copy > p:first-of-type { color: var(--color-ink-2); font-weight: 400; font-size: var(--text-title); line-height: 1.4; max-width: 26ch; }
+.join .copy p.meta { max-width: none; font-size: var(--text-sm); margin-top: calc(var(--space-md) * -1); padding-inline: var(--space-lg); }
+.signup { display: flex; align-items: center; gap: var(--space-xs); max-width: 32rem; padding: 6px; border: 2px solid var(--color-muted); border-radius: var(--radius-pill); background: var(--color-paper); }
+.signup:focus-within { border-color: var(--color-accent); }
+.signup input { flex: 1; min-width: 0; min-height: 48px; padding-inline: var(--space-md); border: 0; border-radius: var(--radius-pill); background: transparent; }
+.signup .btn { min-height: 48px; }
+.signup input:focus-visible { outline-offset: -3px; }
+.steps { list-style: none; margin: 0; padding: 0 var(--gutter); }
+.steps.under { position: fixed; top: 0; left: 0; padding: 0; text-align: center; z-index: var(--z-raised); }
+.steps.under li:not([aria-current]) { display: none; }
+.steps li { font-family: var(--font-display); font-weight: 800; font-size: var(--text-lg); color: var(--color-accent); }
 @media (max-width: 56rem) {
   .join .pin { position: static; padding-top: 34svh; }
-  .join .copy { padding-bottom: var(--space-lg); }
+  .join .copy { gap: var(--space-md); padding-bottom: var(--space-lg); }
+  .join .copy > p:first-of-type { font-size: var(--text-md); }
+  .join .copy p.meta { margin-top: 0; padding-inline: 0; }
+  .signup { flex-direction: column; align-items: stretch; gap: var(--space-sm); padding: 0; border: 0; }
+  .signup input { min-height: 52px; padding-inline: var(--space-lg); border: 2px solid var(--color-muted); }
+  .signup .btn { min-height: 52px; }
 }
