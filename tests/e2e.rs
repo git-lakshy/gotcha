@@ -1,0 +1,1891 @@
+//! The whole path with the real database, search, webhook parsing and ffmpeg.
+//! Only the network is faked: Instagram (both ways) and the media download.
+
+use std::{
+    collections::VecDeque,
+    path::{Path, PathBuf},
+    process::Command,
+    sync::{Arc, Mutex},
+};
+
+use async_trait::async_trait;
+use axum::{
+    Router,
+    body::Body,
+    http::{Request, StatusCode, header},
+};
+use hmac::{Hmac, KeyInit, Mac};
+use http_body_util::BodyExt;
+use serde_json::{Value, json};
+use sha2::Sha256;
+use tempfile::TempDir;
+use tower::ServiceExt;
+
+use reel_bot::{
+    app::{
+        App, Services,
+        background::{self, TokenRefresher},
+        files, server, worker,
+    },
+    config::{Config, Secret},
+    db::Db,
+    download::{Downloaded, Fetcher, MediaType},
+    error::StageError,
+    extract::{Extractor, build_extractor},
+    geocode::Geocoder,
+    instagram::{Messenger, client::RefreshedToken},
+    transcribe::{NoTranscriber, Transcriber},
+    types::{Category, ExtractedPlace, Extraction, ExtractionInput, ReelStatus, now},
+};
+
+const APP_SECRET: &str = "test-app-secret";
+const VERIFY_TOKEN: &str = "test-verify-token";
+const API_TOKEN: &str = "test-api-token-0123456789abcdef0123";
+const OWNER: &str = "111";
+const ACCOUNT: &str = "999";
+
+#[derive(Default)]
+struct FakeMessenger {
+    texts: Mutex<Vec<(String, String)>>,
+    videos: Mutex<Vec<(String, String)>>,
+    failing: Mutex<bool>,
+}
+
+impl FakeMessenger {
+    fn take(&self) -> Vec<String> {
+        std::mem::take(&mut *self.texts.lock().unwrap())
+            .into_iter()
+            .map(|(_, text)| text)
+            .collect()
+    }
+}
+
+#[async_trait]
+impl Messenger for FakeMessenger {
+    async fn send_text(&self, to: &str, text: &str) -> Result<(), StageError> {
+        assert!(text.len() <= 1000, "too long for one message: {text}");
+        if *self.failing.lock().unwrap() {
+            return Err(StageError::transient(std::io::Error::other("offline")));
+        }
+        self.texts.lock().unwrap().push((to.into(), text.into()));
+        Ok(())
+    }
+    async fn send_video(&self, to: &str, url: &str) -> Result<(), StageError> {
+        self.videos.lock().unwrap().push((to.into(), url.into()));
+        Ok(())
+    }
+}
+
+/// Serves a small generated video, after any failures that were queued.
+struct FakeFetcher {
+    video: PathBuf,
+    /// Served instead of the video when set.
+    picture: Mutex<Option<PathBuf>>,
+    urls: Mutex<Vec<String>>,
+    failures: Mutex<VecDeque<StageError>>,
+    /// Run once, during the next download.
+    during: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+}
+
+#[async_trait]
+impl Fetcher for FakeFetcher {
+    async fn fetch(&self, url: &str, dest: &Path) -> Result<Downloaded, StageError> {
+        self.urls.lock().unwrap().push(url.into());
+        let hook = self.during.lock().unwrap().take();
+        if let Some(hook) = hook {
+            hook();
+        }
+        if let Some(error) = self.failures.lock().unwrap().pop_front() {
+            return Err(error);
+        }
+        let picture = self.picture.lock().unwrap().clone();
+        let (source, media_type) = match &picture {
+            Some(path) => (path, MediaType::Image),
+            None => (&self.video, MediaType::Video),
+        };
+        let bytes = std::fs::copy(source, dest).map_err(StageError::transient)?;
+        Ok(Downloaded { media_type, bytes })
+    }
+}
+
+struct PanicsOnce {
+    panicked: Mutex<bool>,
+    inner: Arc<dyn Extractor>,
+}
+
+#[async_trait]
+impl Extractor for PanicsOnce {
+    async fn extract(&self, input: ExtractionInput<'_>) -> Result<Extraction, StageError> {
+        let first = !std::mem::replace(&mut *self.panicked.lock().unwrap(), true);
+        assert!(!first, "deliberate panic inside a job");
+        self.inner.extract(input).await
+    }
+}
+
+fn make_video(path: &Path) {
+    let status = Command::new("ffmpeg")
+        .args(["-nostdin", "-loglevel", "error", "-y"])
+        .args([
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc=duration=2:size=320x568:rate=15",
+        ])
+        .args(["-f", "lavfi", "-i", "sine=frequency=440:duration=2"])
+        .args([
+            "-c:v",
+            "libx264",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "aac",
+            "-shortest",
+        ])
+        .arg(path)
+        .status()
+        .expect("ffmpeg must be installed");
+    assert!(status.success());
+}
+
+struct Harness {
+    app: Arc<App>,
+    router: Router,
+    messenger: Arc<FakeMessenger>,
+    fetcher: Arc<FakeFetcher>,
+    dir: TempDir,
+}
+
+fn settings(data: &Path) -> Vec<(&'static str, String)> {
+    vec![
+        ("DATA_DIR", data.display().to_string()),
+        ("IG_APP_SECRET", APP_SECRET.into()),
+        ("IG_VERIFY_TOKEN", VERIFY_TOKEN.into()),
+        ("IG_ACCESS_TOKEN", "test-access-token".into()),
+        ("IG_ACCOUNT_ID", ACCOUNT.into()),
+        ("ALLOWED_SENDER_IDS", OWNER.into()),
+        ("PUBLIC_BASE_URL", "https://bot.example".into()),
+        ("API_TOKEN", API_TOKEN.into()),
+        ("LLM_PROVIDER", "heuristic".into()),
+        ("GEOCODER", "false".into()),
+    ]
+}
+
+fn harness_with(
+    change: impl Fn(&mut Vec<(&'static str, String)>),
+    wrap: impl Fn(Arc<dyn Extractor>) -> Arc<dyn Extractor>,
+) -> Harness {
+    build_harness(change, wrap, Arc::new(NoTranscriber))
+}
+
+fn build_harness(
+    change: impl Fn(&mut Vec<(&'static str, String)>),
+    wrap: impl Fn(Arc<dyn Extractor>) -> Arc<dyn Extractor>,
+    transcriber: Arc<dyn Transcriber>,
+) -> Harness {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    let mut pairs = settings(&data);
+    change(&mut pairs);
+    let config = Config::from_lookup(|k| {
+        pairs
+            .iter()
+            .find(|(name, _)| *name == k)
+            .map(|(_, v)| v.clone())
+    })
+    .unwrap();
+    files::prepare_data_dir(&data).unwrap();
+    let db = Db::open(&data.join("reel-bot.db")).unwrap();
+    let video = dir.path().join("source.mp4");
+    make_video(&video);
+    let messenger = Arc::new(FakeMessenger::default());
+    let fetcher = Arc::new(FakeFetcher {
+        video,
+        picture: Mutex::default(),
+        urls: Mutex::default(),
+        failures: Mutex::default(),
+        during: Mutex::default(),
+    });
+    let services = Services {
+        messenger: Some(messenger.clone()),
+        fetcher: fetcher.clone(),
+        extractor: wrap(build_extractor(&config).unwrap()),
+        fallback: build_extractor(&config).unwrap(),
+        transcriber,
+    };
+    let app = App::new(config, db, services);
+    Harness {
+        router: server::router(app.clone()),
+        app,
+        messenger,
+        fetcher,
+        dir,
+    }
+}
+
+fn harness() -> Harness {
+    harness_with(|_| {}, |e| e)
+}
+
+fn sign(body: &str) -> String {
+    let mut mac = Hmac::<Sha256>::new_from_slice(APP_SECRET.as_bytes()).unwrap();
+    mac.update(body.as_bytes());
+    format!("sha256={}", hex::encode(mac.finalize().into_bytes()))
+}
+
+fn payload(sender: &str, message: Value) -> String {
+    json!({
+        "object": "instagram",
+        "entry": [{ "id": ACCOUNT, "time": 1, "messaging": [{
+            "sender": { "id": sender },
+            "recipient": { "id": ACCOUNT },
+            "timestamp": 1,
+            "message": message,
+        }]}],
+    })
+    .to_string()
+}
+
+fn reel(mid: &str, video_id: &str, caption: &str) -> Value {
+    json!({ "mid": mid, "attachments": [{ "type": "ig_reel", "payload": {
+        "reel_video_id": video_id,
+        "title": caption,
+        "url": format!("https://lookaside.fbsbx.com/ig_messaging_cdn/?asset_id={video_id}&signature=abc"),
+    }}]})
+}
+
+struct Answer {
+    status: StatusCode,
+    headers: axum::http::HeaderMap,
+    body: Vec<u8>,
+}
+
+impl Answer {
+    fn json(&self) -> Value {
+        serde_json::from_slice(&self.body).unwrap()
+    }
+    fn text(&self) -> String {
+        String::from_utf8_lossy(&self.body).into_owned()
+    }
+}
+
+impl Harness {
+    async fn request(&self, request: Request<Body>) -> Answer {
+        let response = self.router.clone().oneshot(request).await.unwrap();
+        let status = response.status();
+        let headers = response.headers().clone();
+        let body = response
+            .into_body()
+            .collect()
+            .await
+            .unwrap()
+            .to_bytes()
+            .to_vec();
+        Answer {
+            status,
+            headers,
+            body,
+        }
+    }
+
+    async fn post(&self, body: String, signature: Option<String>) -> StatusCode {
+        let mut request =
+            Request::post("/webhook").header(header::CONTENT_TYPE, "application/json");
+        if let Some(signature) = signature {
+            request = request.header("x-hub-signature-256", signature);
+        }
+        let status = self
+            .request(request.body(Body::from(body)).unwrap())
+            .await
+            .status;
+        self.app.flush_deliveries().await;
+        status
+    }
+
+    /// Delivers a signed webhook and returns what the bot said back.
+    async fn deliver(&self, sender: &str, message: Value) -> Vec<String> {
+        let body = payload(sender, message);
+        let signature = sign(&body);
+        assert_eq!(self.post(body, Some(signature)).await, StatusCode::OK);
+        self.messenger.take()
+    }
+
+    async fn say(&self, mid: &str, text: &str) -> Vec<String> {
+        self.deliver(OWNER, json!({ "mid": mid, "text": text }))
+            .await
+    }
+
+    async fn work(&self) -> Vec<String> {
+        worker::drain(&self.app).await.unwrap();
+        self.messenger.take()
+    }
+
+    async fn api(
+        &self,
+        method: &str,
+        uri: &str,
+        token: Option<&str>,
+        body: Option<Value>,
+    ) -> Answer {
+        let mut request = Request::builder().method(method).uri(uri);
+        if let Some(token) = token {
+            request = request.header(header::AUTHORIZATION, format!("Bearer {token}"));
+        }
+        if body.is_some() {
+            request = request.header(header::CONTENT_TYPE, "application/json");
+        }
+        let body = body.map_or_else(Body::empty, |b| Body::from(b.to_string()));
+        self.request(request.body(body).unwrap()).await
+    }
+
+    fn data(&self, rel: &str) -> PathBuf {
+        self.dir.path().join("data").join(rel)
+    }
+
+    fn total(&self) -> u64 {
+        self.app.db.stats().unwrap().total
+    }
+}
+
+#[tokio::test]
+async fn share_search_send_and_unsend() {
+    let h = harness();
+
+    let said = h
+        .deliver(OWNER, reel("m1", "555", "Best chowmein in Delhi 🍜"))
+        .await;
+    assert_eq!(said, ["Saved #1, processing."]);
+
+    let said = h.work().await;
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(said[0].starts_with("Filed #1 "), "{said:?}");
+    let stored = h.app.db.get_reel(1).unwrap().unwrap();
+    assert_eq!(stored.status, ReelStatus::Ready);
+    assert_eq!(stored.video_path.as_deref(), Some("media/1.mp4"));
+    assert!(h.data("media/1.mp4").is_file());
+    assert!(h.data("thumbs/1.jpg").is_file());
+
+    // The same delivery again changes and says nothing.
+    assert!(
+        h.deliver(OWNER, reel("m1", "555", "Best chowmein in Delhi 🍜"))
+            .await
+            .is_empty()
+    );
+    assert_eq!(h.total(), 1);
+    // The same reel shared in a new message is recognised.
+    assert_eq!(
+        h.deliver(OWNER, reel("m2", "555", "Best chowmein in Delhi 🍜"))
+            .await,
+        ["Already saved as #1."]
+    );
+
+    let found = h.say("m3", "chowmein").await;
+    assert!(found[0].contains("#1 "), "{found:?}");
+    assert!(!found[0].contains("fbsbx"), "temporary links are not shown");
+    assert!(h.say("m4", "zebra crossing").await[0].starts_with("Nothing saved matches"));
+
+    assert!(h.say("m5", "send #1").await.is_empty());
+    let (to, url) = h.messenger.videos.lock().unwrap().remove(0);
+    assert_eq!(to, OWNER);
+    let path = url.strip_prefix("https://bot.example").unwrap().to_string();
+    let length = std::fs::metadata(h.data("media/1.mp4")).unwrap().len();
+
+    let got = h.api("GET", &path, None, None).await;
+    assert_eq!(got.status, StatusCode::OK);
+    assert_eq!(got.headers[header::CONTENT_TYPE], "video/mp4");
+    assert_eq!(
+        got.headers[header::CONTENT_LENGTH],
+        length.to_string().as_str()
+    );
+    assert_eq!(got.headers["x-content-type-options"], "nosniff");
+    assert_eq!(got.headers[header::CACHE_CONTROL], "no-store");
+    assert_eq!(got.body.len() as u64, length);
+
+    let head = h.api("HEAD", &path, None, None).await;
+    assert_eq!(head.status, StatusCode::OK);
+    assert_eq!(
+        head.headers[header::CONTENT_LENGTH],
+        length.to_string().as_str()
+    );
+    assert!(head.body.is_empty());
+
+    for bad in [
+        path.replace("/media/1?", "/media/2?"),
+        path.replace("sig=", "sig=00"),
+        "/media/1?exp=1&sig=00".to_string(),
+        "/media/1".to_string(),
+    ] {
+        assert_eq!(
+            h.api("GET", &bad, None, None).await.status,
+            StatusCode::FORBIDDEN,
+            "{bad}"
+        );
+    }
+
+    // Shared in two messages: it stays until both are unsent.
+    for mid in ["m1", "m2"] {
+        assert!(h.app.db.get_reel(1).unwrap().is_some());
+        assert!(
+            h.deliver(OWNER, json!({ "mid": mid, "is_deleted": true }))
+                .await
+                .is_empty()
+        );
+    }
+    assert!(h.app.db.get_reel(1).unwrap().is_none());
+    assert!(!h.data("media/1.mp4").exists());
+    assert!(!h.data("thumbs/1.jpg").exists());
+    assert_eq!(
+        h.api("GET", &path, None, None).await.status,
+        StatusCode::NOT_FOUND
+    );
+    // A late redelivery of the unsent message does not bring it back.
+    assert!(
+        h.deliver(OWNER, reel("m1", "555", "Best chowmein in Delhi 🍜"))
+            .await
+            .is_empty()
+    );
+    assert_eq!(h.total(), 0);
+}
+
+#[tokio::test]
+async fn strangers_get_nothing() {
+    let h = harness();
+    assert!(h.deliver("222", reel("s1", "1", "spam")).await.is_empty());
+    assert!(
+        h.deliver("222", json!({ "mid": "s2", "text": "recent" }))
+            .await
+            .is_empty()
+    );
+    assert!(
+        h.deliver(ACCOUNT, json!({ "mid": "s3", "text": "help" }))
+            .await
+            .is_empty()
+    );
+    assert_eq!(h.total(), 0);
+    assert!(h.work().await.is_empty());
+}
+
+#[tokio::test]
+async fn unsigned_or_oversized_webhooks_are_refused() {
+    let h = harness();
+    let body = payload(OWNER, reel("m1", "1", "x"));
+    let wrong = format!("sha256={}", "0".repeat(64));
+    for signature in [
+        None,
+        Some(wrong),
+        Some(sign("something else")),
+        Some("nonsense".into()),
+    ] {
+        assert_eq!(
+            h.post(body.clone(), signature).await,
+            StatusCode::UNAUTHORIZED
+        );
+    }
+    let huge = "x".repeat(server::MAX_WEBHOOK_BYTES + 1);
+    let signature = sign(&huge);
+    assert_eq!(
+        h.post(huge, Some(signature)).await,
+        StatusCode::PAYLOAD_TOO_LARGE
+    );
+    assert_eq!(h.total(), 0);
+    assert!(h.messenger.take().is_empty());
+}
+
+#[tokio::test]
+async fn verification_handshake() {
+    let h = harness();
+    let ask = |token: &str| {
+        format!("/webhook?hub.mode=subscribe&hub.verify_token={token}&hub.challenge=12345")
+    };
+    let ok = h.api("GET", &ask(VERIFY_TOKEN), None, None).await;
+    assert_eq!(ok.status, StatusCode::OK);
+    assert_eq!(ok.text(), "12345");
+    assert!(
+        ok.headers[header::CONTENT_TYPE]
+            .to_str()
+            .unwrap()
+            .starts_with("text/plain")
+    );
+    assert_eq!(
+        h.api("GET", &ask("wrong"), None, None).await.status,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        h.api("GET", "/webhook", None, None).await.status,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        h.api("GET", "/health", None, None).await.status,
+        StatusCode::OK
+    );
+}
+
+#[tokio::test]
+async fn webhook_is_off_without_instagram() {
+    let h = harness_with(|pairs| pairs.retain(|(k, _)| !k.starts_with("IG_")), |e| e);
+    let status = h
+        .api("GET", "/webhook?hub.mode=subscribe", None, None)
+        .await
+        .status;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(
+        h.post("{}".into(), Some(sign("{}"))).await,
+        StatusCode::NOT_FOUND
+    );
+}
+
+#[tokio::test]
+async fn api_needs_the_token_and_works_with_it() {
+    let h = harness();
+    h.deliver(OWNER, reel("m1", "1", "Sunset point in Goa beach travel"))
+        .await;
+    h.work().await;
+
+    for token in [None, Some("wrong"), Some("")] {
+        for uri in ["/api/reels", "/api/stats", "/api/nothing"] {
+            let answer = h.api("GET", uri, token, None).await;
+            assert_eq!(answer.status, StatusCode::UNAUTHORIZED, "{uri}");
+        }
+        let delete = h.api("DELETE", "/api/reels/1", token, None).await;
+        assert_eq!(delete.status, StatusCode::UNAUTHORIZED);
+    }
+    assert_eq!(h.total(), 1);
+
+    let token = Some(API_TOKEN);
+    let list = h.api("GET", "/api/reels?limit=5", token, None).await;
+    assert_eq!(list.status, StatusCode::OK);
+    assert_eq!(list.json()["reels"][0]["id"], 1);
+    assert_eq!(list.headers[header::CACHE_CONTROL], "no-store");
+
+    let found = h.api("GET", "/api/search?q=sunset", token, None).await;
+    assert_eq!(found.json()["reels"][0]["id"], 1);
+
+    let patched = h
+        .api(
+            "PATCH",
+            "/api/reels/1",
+            token,
+            Some(json!({ "category": "learning" })),
+        )
+        .await;
+    assert_eq!(patched.status, StatusCode::OK);
+    assert_eq!(patched.json()["category"], "learning");
+    let by_category = h
+        .api("GET", "/api/reels?category=learning", token, None)
+        .await;
+    assert_eq!(by_category.json()["reels"].as_array().unwrap().len(), 1);
+    let skipped = h
+        .api("GET", "/api/reels?category=learning&offset=1", token, None)
+        .await;
+    assert!(skipped.json()["reels"].as_array().unwrap().is_empty());
+
+    for (method, uri, body) in [
+        ("GET", "/api/reels/abc", None),
+        ("GET", "/api/reels?limit=-1", None),
+        ("GET", "/api/reels?category=nope", None),
+        ("GET", "/api/search", None),
+        ("PATCH", "/api/reels/1", Some(json!({ "category": "nope" }))),
+        ("PATCH", "/api/reels/1", Some(json!({ "other": 1 }))),
+    ] {
+        let answer = h.api(method, uri, token, body).await;
+        assert_eq!(answer.status, StatusCode::BAD_REQUEST, "{method} {uri}");
+        assert!(answer.json()["error"].is_string());
+    }
+    assert_eq!(
+        h.api("GET", "/api/reels/99", token, None).await.status,
+        StatusCode::NOT_FOUND
+    );
+
+    assert_eq!(
+        h.api("GET", "/api/stats", token, None).await.json()["total"],
+        1
+    );
+    let geo = h.api("GET", "/api/places.geojson", token, None).await;
+    assert_eq!(geo.json()["type"], "FeatureCollection");
+    let kml = h.api("GET", "/api/places.kml", token, None).await;
+    assert!(kml.text().contains("<kml "));
+
+    let deleted = h.api("DELETE", "/api/reels/1", token, None).await;
+    assert_eq!(deleted.status, StatusCode::NO_CONTENT);
+    assert!(!h.data("media/1.mp4").exists());
+    assert_eq!(
+        h.api("DELETE", "/api/reels/1", token, None).await.status,
+        StatusCode::NOT_FOUND
+    );
+}
+
+#[tokio::test]
+async fn api_does_not_exist_without_a_token() {
+    let h = harness_with(|pairs| pairs.retain(|(k, _)| *k != "API_TOKEN"), |e| e);
+    for token in [None, Some(API_TOKEN)] {
+        assert_eq!(
+            h.api("GET", "/api/reels", token, None).await.status,
+            StatusCode::NOT_FOUND
+        );
+    }
+}
+
+#[tokio::test]
+async fn commands_are_not_repeated_by_redelivery() {
+    let h = harness();
+    h.deliver(OWNER, reel("m1", "1", "momos")).await;
+    h.work().await;
+
+    assert_eq!(
+        h.say("c1", "recat 1 Shopping").await,
+        ["#1 is now shopping."]
+    );
+    assert_eq!(
+        h.app.db.get_reel(1).unwrap().unwrap().category,
+        Category::Shopping
+    );
+    assert_eq!(h.say("c2", "delete #1").await, ["Deleted #1."]);
+    assert!(h.say("c2", "delete #1").await.is_empty());
+    assert_eq!(h.say("c3", "delete 1").await, ["No reel #1."]);
+    assert!(h.say("c4", "help").await[0].contains("recent"));
+}
+
+#[tokio::test]
+async fn pasted_links_are_saved_but_never_fetched() {
+    let h = harness();
+    let said = h
+        .say(
+            "m1",
+            "paneer tikka stall https://www.instagram.com/reel/AbC123/?igsh=zzz",
+        )
+        .await;
+    assert_eq!(said, ["Saved #1."]);
+    h.work().await;
+    assert!(h.fetcher.urls.lock().unwrap().is_empty());
+    let stored = h.app.db.get_reel(1).unwrap().unwrap();
+    assert_eq!(
+        stored.source_url.as_deref(),
+        Some("https://www.instagram.com/reel/AbC123/")
+    );
+    assert_eq!(stored.note, "paneer tikka stall");
+    assert_eq!(stored.status, ReelStatus::Ready);
+    assert_eq!(
+        h.say("m2", "send 1").await,
+        ["https://www.instagram.com/reel/AbC123/"]
+    );
+
+    let said = h.say("m3", "instagram.com/p/NoWords").await;
+    assert!(said[0].starts_with("Saved #2."), "{said:?}");
+    assert!(h.work().await.is_empty());
+    assert_eq!(
+        h.app.db.get_reel(2).unwrap().unwrap().status,
+        ReelStatus::Ready
+    );
+}
+
+#[tokio::test]
+async fn a_temporary_download_failure_is_retried_later() {
+    let h = harness();
+    h.fetcher
+        .failures
+        .lock()
+        .unwrap()
+        .push_back(StageError::transient(std::io::Error::other("timeout")));
+    h.deliver(OWNER, reel("m1", "1", "momos")).await;
+    assert!(h.work().await.is_empty(), "nothing to report yet");
+    assert_eq!(
+        h.app.db.get_reel(1).unwrap().unwrap().status,
+        ReelStatus::Pending
+    );
+    assert_eq!(
+        h.fetcher.urls.lock().unwrap().len(),
+        1,
+        "not before its delay"
+    );
+}
+
+#[tokio::test]
+async fn an_unreadable_video_is_filed_from_its_caption() {
+    let h = harness();
+    let gone = || StageError::permanent(std::io::Error::other("403"));
+    h.fetcher.failures.lock().unwrap().extend([gone(), gone()]);
+
+    h.deliver(OWNER, reel("m1", "1", "gulab jamun recipe"))
+        .await;
+    let said = h.work().await;
+    assert!(said[0].contains("from the text only"), "{said:?}");
+    assert_eq!(
+        h.app.db.get_reel(1).unwrap().unwrap().status,
+        ReelStatus::Ready
+    );
+    assert!(h.say("s1", "jamun").await[0].contains("#1 "));
+
+    // With no words at all there is nothing to file.
+    h.deliver(OWNER, reel("m2", "2", "")).await;
+    let said = h.work().await;
+    assert!(said[0].contains("couldn't process #2"), "{said:?}");
+    assert_eq!(
+        h.app.db.get_reel(2).unwrap().unwrap().status,
+        ReelStatus::Failed
+    );
+}
+
+#[tokio::test]
+async fn reprocessing_without_the_media_keeps_the_old_result() {
+    let h = harness_with(|pairs| pairs.push(("KEEP_VIDEOS", "false".into())), |e| e);
+    h.deliver(OWNER, reel("m1", "1", "momos")).await;
+    h.work().await;
+    let before = h.app.db.get_reel(1).unwrap().unwrap();
+    assert_eq!(before.video_path, None);
+    assert!(!h.data("media/1.mp4").exists());
+    assert!(before.thumbnail_path.is_some());
+
+    h.fetcher
+        .failures
+        .lock()
+        .unwrap()
+        .push_back(StageError::permanent(std::io::Error::other("expired")));
+    assert!(h.app.db.requeue(1).unwrap());
+    assert!(h.work().await.is_empty());
+    let after = h.app.db.get_reel(1).unwrap().unwrap();
+    assert_eq!(after.status, ReelStatus::Ready);
+    assert_eq!(after.summary, before.summary);
+}
+
+#[tokio::test]
+async fn a_panic_or_a_failed_reply_does_not_stop_the_worker() {
+    let h = harness_with(
+        |_| {},
+        |inner| {
+            Arc::new(PanicsOnce {
+                panicked: Mutex::new(false),
+                inner,
+            })
+        },
+    );
+    h.deliver(OWNER, reel("m1", "1", "first")).await;
+    h.deliver(OWNER, reel("m2", "2", "second")).await;
+    *h.messenger.failing.lock().unwrap() = true;
+    worker::drain(&h.app).await.unwrap();
+    let statuses: Vec<ReelStatus> = [1, 2]
+        .map(|id| h.app.db.get_reel(id).unwrap().unwrap().status)
+        .to_vec();
+    // One job hit the panic and waits for its retry; the other is done.
+    assert!(statuses.contains(&ReelStatus::Pending), "{statuses:?}");
+    assert!(statuses.contains(&ReelStatus::Ready), "{statuses:?}");
+}
+
+/// An API that refuses every request, as with a bad key or no credit.
+struct Refused;
+
+#[async_trait]
+impl Extractor for Refused {
+    async fn extract(&self, _input: ExtractionInput<'_>) -> Result<Extraction, StageError> {
+        Err(StageError::permanent(std::io::Error::other("401")))
+    }
+}
+
+#[tokio::test]
+async fn keyword_rules_stand_in_for_a_failing_model() {
+    let h = harness_with(|_| {}, |_| Arc::new(Refused));
+    h.deliver(OWNER, reel("m1", "1", "street chowmein")).await;
+    let said = h.work().await;
+    assert!(said[0].starts_with("Filed #1 "), "{said:?}");
+    assert_eq!(
+        h.app.db.get_reel(1).unwrap().unwrap().status,
+        ReelStatus::Ready
+    );
+}
+
+#[tokio::test]
+async fn sharing_a_failed_reel_again_retries_it() {
+    let h = harness();
+    h.fetcher
+        .failures
+        .lock()
+        .unwrap()
+        .push_back(StageError::permanent(std::io::Error::other("403")));
+    h.deliver(OWNER, reel("m1", "7", "")).await;
+    h.work().await;
+    assert_eq!(
+        h.app.db.get_reel(1).unwrap().unwrap().status,
+        ReelStatus::Failed
+    );
+
+    assert_eq!(
+        h.deliver(OWNER, reel("m2", "7", "")).await,
+        ["Trying #1 again."]
+    );
+    let said = h.work().await;
+    assert!(said[0].starts_with("Filed #1 "), "{said:?}");
+    assert_eq!(
+        h.app.db.get_reel(1).unwrap().unwrap().status,
+        ReelStatus::Ready
+    );
+    assert_eq!(
+        h.deliver(OWNER, reel("m3", "7", "")).await,
+        ["Already saved as #1."]
+    );
+}
+
+#[tokio::test]
+async fn an_unsend_that_arrives_first_wins() {
+    let h = harness();
+    assert!(
+        h.deliver(OWNER, json!({ "mid": "m1", "is_deleted": true }))
+            .await
+            .is_empty()
+    );
+    assert!(h.deliver(OWNER, reel("m1", "1", "momos")).await.is_empty());
+    assert_eq!(h.total(), 0);
+}
+
+#[tokio::test]
+async fn a_shared_page_link_is_kept_but_not_fetched() {
+    let h = harness();
+    let message = json!({ "mid": "m1", "attachments": [{ "type": "share", "payload": {
+        "url": "https://www.instagram.com/p/Xy9/?igsh=1",
+    }}]});
+    let said = h.deliver(OWNER, message).await;
+    assert!(said[0].starts_with("Saved #1."), "{said:?}");
+    assert!(h.work().await.is_empty());
+    assert!(h.fetcher.urls.lock().unwrap().is_empty());
+    assert_eq!(
+        h.say("m2", "send 1").await,
+        ["https://www.instagram.com/p/Xy9/"]
+    );
+}
+
+fn ffmpeg(args: &[&str], output: &Path) {
+    let status = Command::new("ffmpeg")
+        .args(["-nostdin", "-loglevel", "error", "-y"])
+        .args(args)
+        .arg(output)
+        .status()
+        .unwrap();
+    assert!(status.success());
+}
+
+#[tokio::test]
+async fn a_picture_post_is_filed_but_not_sent_as_video() {
+    let h = harness();
+    let picture = h.dir.path().join("post.jpg");
+    ffmpeg(
+        &[
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc=size=640x640",
+            "-frames:v",
+            "1",
+        ],
+        &picture,
+    );
+    *h.fetcher.picture.lock().unwrap() = Some(picture);
+
+    let message = json!({ "mid": "m1", "attachments": [{ "type": "ig_post", "payload": {
+        "title": "linen shirts sale",
+        "url": "https://lookaside.fbsbx.com/ig_messaging_cdn/?asset_id=9",
+    }}]});
+    assert_eq!(h.deliver(OWNER, message).await, ["Saved #1, processing."]);
+    assert!(h.work().await[0].starts_with("Filed #1 "));
+    let stored = h.app.db.get_reel(1).unwrap().unwrap();
+    assert_eq!(stored.video_path.as_deref(), Some("media/1.jpg"));
+    assert_eq!(stored.thumbnail_path.as_deref(), Some("thumbs/1.jpg"));
+
+    let said = h.say("m2", "send 1").await;
+    assert!(said[0].contains("it is a picture"), "{said:?}");
+    assert!(h.messenger.videos.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_video_instagram_cannot_take_is_converted_before_sending() {
+    let h = harness();
+    h.deliver(OWNER, reel("m1", "1", "momos")).await;
+    h.work().await;
+    // Stand in for a container Instagram does not accept.
+    ffmpeg(
+        &["-i", h.data("media/1.mp4").to_str().unwrap(), "-c", "copy"],
+        &h.data("media/1.mkv"),
+    );
+    std::fs::remove_file(h.data("media/1.mp4")).unwrap();
+    assert!(
+        h.app
+            .db
+            .set_media(1, Some("media/1.mkv"), Some("thumbs/1.jpg"))
+            .unwrap()
+    );
+
+    let said = h.say("m2", "send 1").await;
+    assert!(
+        said[0].starts_with("Shrinking the video for #1"),
+        "{said:?}"
+    );
+    let (_, url) = h.messenger.videos.lock().unwrap().remove(0);
+    let path = url.strip_prefix("https://bot.example").unwrap();
+    let got = h.api("GET", path, None, None).await;
+    assert_eq!(got.status, StatusCode::OK);
+    assert_eq!(got.headers[header::CONTENT_TYPE], "video/mp4");
+    assert_eq!(got.body, std::fs::read(h.data("send/1.mp4")).unwrap());
+
+    assert_eq!(h.say("m3", "delete 1").await, ["Deleted #1."]);
+    assert!(!h.data("send/1.mp4").exists());
+    assert!(!h.data("media/1.mkv").exists());
+}
+
+/// Hears the same words in every video, or fails for good.
+struct Hears(Option<&'static str>);
+
+#[async_trait]
+impl Transcriber for Hears {
+    async fn transcribe(&self, wav: &Path) -> Result<String, StageError> {
+        assert!(wav.is_file(), "audio was extracted");
+        match self.0 {
+            Some(words) => Ok(words.into()),
+            None => Err(StageError::permanent(std::io::Error::other("bad model"))),
+        }
+    }
+}
+
+#[tokio::test]
+async fn speech_is_searchable_and_its_loss_is_not_fatal() {
+    let h = build_harness(
+        |_| {},
+        |e| e,
+        Arc::new(Hears(Some("add a pinch of saffron"))),
+    );
+    h.deliver(OWNER, reel("m1", "1", "dessert")).await;
+    h.work().await;
+    assert!(h.say("s1", "saffron").await[0].contains("#1 "));
+
+    let h = build_harness(|_| {}, |e| e, Arc::new(Hears(None)));
+    h.deliver(OWNER, reel("m1", "1", "dessert")).await;
+    assert!(h.work().await[0].starts_with("Filed #1 "));
+    assert_eq!(
+        h.app.db.get_reel(1).unwrap().unwrap().status,
+        ReelStatus::Ready
+    );
+}
+
+/// Unreachable on the first call; rejects one name; finds everything else.
+#[derive(Default)]
+struct FakeGeocoder {
+    queries: Mutex<Vec<String>>,
+}
+
+#[async_trait]
+impl Geocoder for FakeGeocoder {
+    async fn geocode(&self, query: &str) -> Result<Option<(f64, f64)>, StageError> {
+        let mut queries = self.queries.lock().unwrap();
+        queries.push(query.into());
+        if queries.len() == 1 {
+            Err(StageError::transient(std::io::Error::other("busy")))
+        } else if query.starts_with("Bad") {
+            Err(StageError::permanent(std::io::Error::other("400")))
+        } else {
+            Ok(Some((28.65, 77.23)))
+        }
+    }
+}
+
+#[tokio::test]
+async fn places_are_located_and_mapped() {
+    let h = harness();
+    h.say("m1", "old delhi walk https://www.instagram.com/reel/Pl1/")
+        .await;
+    h.work().await;
+    let place = |name: &str| ExtractedPlace {
+        name: name.into(),
+        city: Some("Delhi".into()),
+        country: None,
+    };
+    let extraction = Extraction {
+        category: Category::Travel,
+        summary: "A walk".into(),
+        tags: vec![],
+        keywords: vec![],
+        places: vec![
+            place("Jama <Masjid>"),
+            place("Bad Place"),
+            place("Jama <Masjid>"),
+        ],
+    };
+    assert!(h.app.db.save_extraction(1, "", &extraction).unwrap());
+
+    let geocoder = FakeGeocoder::default();
+    let mut rejected = Default::default();
+    let first = background::geocode_pass(&h.app, &geocoder, &mut rejected).await;
+    assert!(first.is_err(), "a transient failure ends the pass");
+    background::geocode_pass(&h.app, &geocoder, &mut rejected)
+        .await
+        .unwrap();
+    let asked = geocoder.queries.lock().unwrap().len();
+    background::geocode_pass(&h.app, &geocoder, &mut rejected)
+        .await
+        .unwrap();
+    assert_eq!(
+        geocoder.queries.lock().unwrap().len(),
+        asked,
+        "nothing asked twice"
+    );
+
+    let token = Some(API_TOKEN);
+    let geo = h
+        .api("GET", "/api/places.geojson", token, None)
+        .await
+        .json();
+    assert_eq!(
+        geo["features"][0]["geometry"]["coordinates"],
+        json!([77.23, 28.65])
+    );
+    let kml = h
+        .api("GET", "/api/places.kml?category=travel", token, None)
+        .await
+        .text();
+    assert!(
+        kml.contains("Jama &lt;Masjid&gt;") && !kml.contains("Bad Place"),
+        "{kml}"
+    );
+    assert!(h.say("p1", "places").await[0].contains("Jama <Masjid>, Delhi"));
+    assert!(h.say("p2", "places delhi").await[0].contains("#1 travel"));
+}
+
+#[derive(Default)]
+struct FakeRefresher {
+    fail: bool,
+    adopted: Mutex<Vec<String>>,
+}
+
+#[async_trait]
+impl TokenRefresher for FakeRefresher {
+    async fn refresh(&self) -> Result<RefreshedToken, StageError> {
+        if self.fail {
+            return Err(StageError::transient(std::io::Error::other("down")));
+        }
+        Ok(RefreshedToken {
+            access_token: Secret::new("refreshed-token"),
+            expires_in_secs: 60 * 86_400,
+        })
+    }
+    fn adopt(&self, token: Secret) {
+        self.adopted.lock().unwrap().push(token.expose().into());
+    }
+}
+
+#[tokio::test]
+async fn the_token_is_refreshed_and_kept_until_env_changes() {
+    let h = harness();
+    let db = &h.app.db;
+    let env = Secret::new("test-access-token");
+    let start = now();
+    assert_eq!(
+        background::startup_token(db, &env, start).unwrap().expose(),
+        "test-access-token"
+    );
+
+    let client = FakeRefresher::default();
+    background::refresh_if_due(&h.app, &client, start + 3600)
+        .await
+        .unwrap();
+    assert!(client.adopted.lock().unwrap().is_empty(), "too young");
+    background::refresh_if_due(&h.app, &client, start + 90_000)
+        .await
+        .unwrap();
+    assert_eq!(*client.adopted.lock().unwrap(), ["refreshed-token"]);
+    background::refresh_if_due(&h.app, &client, start + 90_000 + 86_400)
+        .await
+        .unwrap();
+    assert_eq!(client.adopted.lock().unwrap().len(), 1, "weekly, not daily");
+
+    assert_eq!(
+        background::startup_token(db, &env, start).unwrap().expose(),
+        "refreshed-token"
+    );
+    // `.env` is edited and a second process starts with the new token.
+    let replaced = Secret::new("new-env-token");
+    assert_eq!(
+        background::startup_token(db, &replaced, start)
+            .unwrap()
+            .expose(),
+        "new-env-token"
+    );
+
+    let broken = FakeRefresher {
+        fail: true,
+        ..Default::default()
+    };
+    background::refresh_if_due(&h.app, &broken, start + 2 * 86_400)
+        .await
+        .unwrap();
+    // The first process still runs; its refresh must not undo the replacement.
+    background::refresh_if_due(&h.app, &client, start + 30 * 86_400)
+        .await
+        .unwrap();
+    assert_eq!(client.adopted.lock().unwrap().len(), 1);
+    assert_eq!(
+        background::startup_token(db, &replaced, start)
+            .unwrap()
+            .expose(),
+        "new-env-token"
+    );
+}
+
+#[test]
+fn command_line_adds_and_finds_a_local_video() {
+    let dir = tempfile::tempdir().unwrap();
+    let video = dir.path().join("clip.mp4");
+    make_video(&video);
+    let run = |args: &[&str]| {
+        // An empty environment and directory, so no real settings can leak in.
+        let out = Command::new(env!("CARGO_BIN_EXE_reel-bot"))
+            .args(args)
+            .current_dir(dir.path())
+            .env_clear()
+            .env("PATH", std::env::var_os("PATH").unwrap())
+            .env("GEOCODER", "false")
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).into_owned();
+        assert!(
+            out.status.success(),
+            "{args:?}: {text}{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        text
+    };
+
+    let added = run(&[
+        "add",
+        "clip.mp4",
+        "--caption",
+        "street chowmein",
+        "--note",
+        "near metro",
+    ]);
+    assert!(added.contains("#1 "), "{added}");
+    assert!(run(&["add", "clip.mp4"]).contains("already added as #1"));
+    assert!(run(&["search", "chowmein"]).contains("#1 "));
+    assert!(run(&["list"]).contains("#1 "));
+    assert!(run(&["show", "1"]).contains("\"status\": \"ready\""));
+    assert!(run(&["delete", "1"]).contains("deleted #1"));
+    assert!(!dir.path().join("data/media/1.mp4").exists());
+    assert!(run(&["list"]).contains("nothing found"));
+}
+
+// ---- regressions from the security audit and code review ----
+
+impl Harness {
+    /// Stored webhook bodies that contain `needle`.
+    fn stored(&self, needle: &str) -> i64 {
+        let db = rusqlite::Connection::open(self.data("reel-bot.db")).unwrap();
+        db.query_row(
+            "SELECT count(*) FROM raw_events WHERE instr(body, CAST(?1 AS BLOB)) > 0",
+            [needle],
+            |r| r.get(0),
+        )
+        .unwrap()
+    }
+
+    async fn unsend(&self, mid: &str) {
+        let said = self
+            .deliver(OWNER, json!({ "mid": mid, "is_deleted": true }))
+            .await;
+        assert!(said.is_empty(), "{said:?}");
+    }
+
+    fn get(&self, id: i64) -> reel_bot::types::Reel {
+        self.app.db.get_reel(id).unwrap().unwrap()
+    }
+
+    fn fail_next_download(&self) {
+        self.fetcher
+            .failures
+            .lock()
+            .unwrap()
+            .push_back(StageError::permanent(std::io::Error::other("403")));
+    }
+}
+
+#[tokio::test]
+async fn s1_unsending_purges_the_stored_copy_even_without_a_reel() {
+    let h = harness();
+    h.say("t1", "MYPRIVATETEXT").await;
+    assert_eq!(h.stored("MYPRIVATETEXT"), 1);
+    h.unsend("t1").await;
+    assert_eq!(h.stored("MYPRIVATETEXT"), 0);
+}
+
+#[tokio::test]
+async fn s1_delete_purges_every_message_that_referred_to_the_reel() {
+    let h = harness();
+    h.fail_next_download();
+    h.deliver(OWNER, reel("m1", "v1", "")).await;
+    h.work().await;
+    // A revival, then a plain duplicate.
+    h.deliver(OWNER, reel("m2", "v1", "SECONDCAPTION")).await;
+    h.work().await;
+    h.deliver(OWNER, reel("m3", "v1", "THIRDCAPTION")).await;
+    assert_eq!(h.stored("SECONDCAPTION") + h.stored("THIRDCAPTION"), 2);
+
+    h.say("c1", "delete 1").await;
+    for gone in [
+        "\"m1\"",
+        "\"m2\"",
+        "\"m3\"",
+        "SECONDCAPTION",
+        "THIRDCAPTION",
+    ] {
+        assert_eq!(h.stored(gone), 0, "{gone}");
+    }
+    // Meta delivering one of them again must not put the content back.
+    h.deliver(OWNER, reel("m2", "v1", "SECONDCAPTION")).await;
+    assert_eq!(h.stored("SECONDCAPTION"), 0);
+}
+
+#[tokio::test]
+async fn s1_a_redelivery_of_an_unsent_message_is_not_stored() {
+    let h = harness();
+    h.deliver(OWNER, reel("m1", "v1", "REDELIVERED")).await;
+    h.unsend("m1").await;
+    assert_eq!(h.stored("REDELIVERED"), 0);
+    assert!(
+        h.deliver(OWNER, reel("m1", "v1", "REDELIVERED"))
+            .await
+            .is_empty()
+    );
+    assert_eq!(h.stored("REDELIVERED"), 0);
+    // Nor when the unsend arrived first.
+    h.unsend("m9").await;
+    h.deliver(OWNER, reel("m9", "v9", "NEVERSEEN")).await;
+    assert_eq!(h.stored("NEVERSEEN"), 0);
+}
+
+#[tokio::test]
+async fn s1_deleting_forgets_the_cached_places() {
+    let h = harness();
+    for (mid, vid) in [("m1", "1"), ("m2", "2")] {
+        h.deliver(OWNER, reel(mid, vid, "cafe")).await;
+    }
+    let place = |name: &str| ExtractedPlace {
+        name: name.into(),
+        city: Some("Delhi".into()),
+        country: None,
+    };
+    let save = |id: i64, places: Vec<ExtractedPlace>| {
+        let extraction = Extraction {
+            category: Category::Food,
+            summary: "x".into(),
+            tags: vec![],
+            keywords: vec![],
+            places,
+        };
+        h.app.db.save_extraction(id, "", &extraction).unwrap();
+    };
+    save(1, vec![place("Secretcafe"), place("Shared Stall")]);
+    save(2, vec![place("Shared Stall")]);
+    let geocoder = FakeGeocoder::default();
+    geocoder
+        .queries
+        .lock()
+        .unwrap()
+        .push("skip the failure".into());
+    background::geocode_pass(&h.app, &geocoder, &mut Default::default())
+        .await
+        .unwrap();
+    let cached = |q: &str| h.app.db.geocode_cache_get(q).unwrap().is_some();
+    assert!(cached("secretcafe, delhi") && cached("shared stall, delhi"));
+
+    h.say("c1", "delete 1").await;
+    assert!(!cached("secretcafe, delhi"));
+    assert!(cached("shared stall, delhi"), "another reel still uses it");
+}
+
+#[tokio::test]
+async fn s2_strangers_messages_are_not_stored() {
+    let h = harness();
+    h.deliver("666", json!({ "mid": "s1", "text": "STRANGERSECRET" }))
+        .await;
+    assert_eq!(h.stored("STRANGERSECRET"), 0);
+
+    // Batched with the owner's: only the owner's part is kept.
+    let item = |sender: &str, mid: &str, text: &str| {
+        json!({ "sender": { "id": sender }, "recipient": { "id": ACCOUNT },
+                "message": { "mid": mid, "text": text } })
+    };
+    let body = json!({ "object": "instagram", "entry": [{ "id": ACCOUNT, "messaging": [
+        item("666", "s2", "STRANGERSECRET"), item(OWNER, "o1", "OWNERWORDS"),
+    ]}]})
+    .to_string();
+    let signature = sign(&body);
+    assert_eq!(h.post(body, Some(signature)).await, StatusCode::OK);
+    assert_eq!(h.stored("OWNERWORDS"), 1);
+    assert_eq!(h.stored("STRANGERSECRET"), 0);
+
+    // Signed but unreadable is what the store is for.
+    let body = "UNREADABLE {".to_string();
+    let signature = sign(&body);
+    assert_eq!(h.post(body, Some(signature)).await, StatusCode::OK);
+    assert_eq!(h.stored("UNREADABLE"), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn s3_slow_unsigned_requests_do_not_block_webhooks() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let h = harness();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    tokio::spawn(server::serve(
+        h.app.clone(),
+        listener,
+        std::future::pending(),
+    ));
+    let forged = format!("sha256={}", "0".repeat(64));
+    let mut held = Vec::new();
+    for i in 0..80 {
+        let mut socket = tokio::net::TcpStream::connect(address).await.unwrap();
+        // With and without a signature header, the body never arrives.
+        let header = if i % 2 == 0 {
+            format!("x-hub-signature-256: {forged}\r\n")
+        } else {
+            String::new()
+        };
+        let request =
+            format!("POST /webhook HTTP/1.1\r\nhost: x\r\n{header}content-length: 1000\r\n\r\nx");
+        socket.write_all(request.as_bytes()).await.unwrap();
+        held.push(socket);
+    }
+    // Twice as many signed-looking ones, to fill the old limit for certain.
+    for _ in 0..80 {
+        let mut socket = tokio::net::TcpStream::connect(address).await.unwrap();
+        let request = format!(
+            "POST /webhook HTTP/1.1\r\nhost: x\r\nx-hub-signature-256: {forged}\r\ncontent-length: 1000\r\n\r\nx"
+        );
+        socket.write_all(request.as_bytes()).await.unwrap();
+        held.push(socket);
+    }
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+
+    let body = payload(OWNER, json!({ "mid": "m1", "text": "help" }));
+    let mut socket = tokio::net::TcpStream::connect(address).await.unwrap();
+    let request = format!(
+        "POST /webhook HTTP/1.1\r\nhost: x\r\nx-hub-signature-256: {}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+        sign(&body),
+        body.len()
+    );
+    socket.write_all(request.as_bytes()).await.unwrap();
+    let mut answer = [0; 64];
+    let read = tokio::time::timeout(std::time::Duration::from_secs(3), socket.read(&mut answer))
+        .await
+        .expect("an answer")
+        .unwrap();
+    assert!(
+        answer[..read].starts_with(b"HTTP/1.1 200"),
+        "{}",
+        String::from_utf8_lossy(&answer[..read])
+    );
+}
+
+/// Records where the audio was put and how private it is.
+#[derive(Default)]
+struct Inspects(Mutex<Option<(PathBuf, u32)>>);
+
+#[async_trait]
+impl Transcriber for Inspects {
+    async fn transcribe(&self, wav: &Path) -> Result<String, StageError> {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = wav.parent().unwrap();
+        let mode = std::fs::metadata(dir).unwrap().permissions().mode() & 0o777;
+        *self.0.lock().unwrap() = Some((dir.to_path_buf(), mode));
+        Ok(String::new())
+    }
+}
+
+#[tokio::test]
+async fn s5_audio_is_kept_private_inside_the_data_directory() {
+    let seen = Arc::new(Inspects::default());
+    let h = build_harness(|_| {}, |e| e, seen.clone());
+    h.deliver(OWNER, reel("m1", "1", "momos")).await;
+    h.work().await;
+    let (dir, mode) = seen.0.lock().unwrap().clone().expect("transcribed");
+    assert!(dir.starts_with(h.data("")), "{dir:?}");
+    assert_eq!(mode, 0o700);
+    assert!(!dir.exists(), "removed afterwards");
+}
+
+#[tokio::test]
+async fn s7_replies_carry_no_links_of_a_strangers_choosing() {
+    let h = harness();
+    let caption = "momos at EVIL.example, www.evil.example/a \u{1F4CD} Evil.Example Cafe, Delhi \
+                   https://evil.example/login #evil";
+    let mut said = h.deliver(OWNER, reel("m1", "1", caption)).await;
+    said.extend(h.say("m2", "momos").await); // still pending: shows the caption
+    said.extend(h.work().await);
+    for (mid, text) in [
+        ("s1", "momos"),
+        ("s2", "info 1"),
+        ("s3", "places"),
+        ("s4", "places delhi"),
+        ("s5", "recent"),
+        ("s6", "zzz evil.example"),
+        ("s7", "recat 1 evil.example"),
+    ] {
+        said.extend(h.say(mid, text).await);
+    }
+    for reply in &said {
+        let lower = reply.to_lowercase();
+        assert!(
+            !lower.contains("evil.example") && !lower.contains("://"),
+            "{reply}"
+        );
+    }
+    let stored = h.get(1);
+    let kept = format!("{} {:?} {:?}", stored.summary, stored.places, stored.tags);
+    assert!(!kept.to_lowercase().contains("evil.example"), "{kept}");
+}
+
+#[tokio::test]
+async fn s8_files_written_just_before_a_crash_go_with_the_reel() {
+    let h = harness();
+    h.deliver(OWNER, reel("m1", "1", "momos")).await;
+    // Written, but the process died before recording them.
+    std::fs::write(h.data("media/1.mp4"), "video").unwrap();
+    std::fs::write(h.data("thumbs/1.jpg"), "frame").unwrap();
+    h.unsend("m1").await;
+    assert!(!h.data("media/1.mp4").exists());
+    assert!(!h.data("thumbs/1.jpg").exists());
+}
+
+#[tokio::test]
+async fn b1_words_sent_with_a_saved_link_are_added() {
+    let h = harness();
+    let link = "https://www.instagram.com/reel/abc/";
+    h.say("m1", link).await;
+    h.work().await;
+    let said = h
+        .say("m2", &format!("best momos majnu ka tila {link}"))
+        .await;
+    assert_eq!(said, ["Added your note to #1."]);
+    assert!(h.work().await.is_empty());
+    assert_eq!(h.get(1).note, "best momos majnu ka tila");
+    assert_eq!(h.get(1).status, ReelStatus::Ready);
+    assert_eq!(h.get(1).category, Category::Food, "processed again");
+    assert!(h.say("s1", "momos").await[0].contains("#1 "));
+
+    let said = h
+        .say("m3", &format!("Best  MOMOS majnu ka tila {link}"))
+        .await;
+    assert!(said[0].starts_with("Already saved as #1."), "{said:?}");
+    assert_eq!(h.get(1).note, "best momos majnu ka tila");
+
+    h.say("m4", &format!("go on a sunday {link}")).await;
+    assert_eq!(h.get(1).note, "best momos majnu ka tila\ngo on a sunday");
+
+    for i in 0..10 {
+        h.say(
+            &format!("n{i}"),
+            &format!("{} {i} {link}", "long ".repeat(200)),
+        )
+        .await;
+    }
+    assert!(h.get(1).note.len() <= 4000);
+}
+
+#[tokio::test]
+async fn b1_words_sent_with_a_reshared_reel_are_added() {
+    let h = harness();
+    h.deliver(OWNER, reel("m1", "5", "")).await;
+    h.work().await;
+    let mut again = reel("m2", "5", "weekend thali");
+    again["text"] = json!("sharma ji ka dhaba jaipur");
+    assert_eq!(h.deliver(OWNER, again).await, ["Added your note to #1."]);
+    h.work().await;
+    let stored = h.get(1);
+    assert_eq!(stored.note, "sharma ji ka dhaba jaipur");
+    assert_eq!(stored.caption, "weekend thali");
+    assert!(h.say("s1", "dhaba").await[0].contains("#1 "));
+}
+
+#[tokio::test]
+async fn b1_a_pasted_link_revives_a_failed_reel() {
+    let h = harness();
+    let link = "https://www.instagram.com/reel/Zz9/";
+    h.say("m1", link).await;
+    let job = h.app.db.claim_job(now(), 60).unwrap().unwrap();
+    h.app.db.fail_job(job.id, "boom", None).unwrap();
+    assert_eq!(h.get(1).status, ReelStatus::Failed);
+
+    let said = h.say("m2", link).await;
+    assert!(said[0].starts_with("Trying #1 again."), "{said:?}");
+    h.work().await;
+    assert_eq!(h.get(1).status, ReelStatus::Ready);
+}
+
+#[tokio::test]
+async fn b2_the_filed_reply_survives_a_crash_after_saving() {
+    let h = harness();
+    h.deliver(OWNER, reel("m1", "555", "Best chowmein in Delhi"))
+        .await;
+    // The process dies between saving the result and completing the job.
+    h.app.db.claim_job(now(), 4200).unwrap().unwrap();
+    let extraction = Extraction {
+        category: Category::Food,
+        summary: "Best chowmein".into(),
+        tags: vec![],
+        keywords: vec![],
+        places: vec![],
+    };
+    h.app.db.save_extraction(1, "", &extraction).unwrap();
+    h.app.db.release_jobs().unwrap();
+    let said = h.work().await;
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(said[0].starts_with("Filed #1 "), "{said:?}");
+    // Once only.
+    h.app.db.requeue(1).unwrap();
+    assert!(h.work().await.is_empty());
+}
+
+#[tokio::test]
+async fn b3_a_revived_reel_downloads_its_media_again() {
+    let h = harness();
+    let bad = h.dir.path().join("bad.bin");
+    std::fs::write(&bad, b"\0\0\0\x18ftypisomgarbagegarbage").unwrap();
+    *h.fetcher.picture.lock().unwrap() = Some(bad);
+    h.deliver(OWNER, reel("m1", "77", "")).await;
+    h.work().await;
+    assert_eq!(h.get(1).status, ReelStatus::Failed);
+
+    *h.fetcher.picture.lock().unwrap() = None;
+    assert_eq!(
+        h.deliver(OWNER, reel("m2", "77", "")).await,
+        ["Trying #1 again."]
+    );
+    let said = h.work().await;
+    assert!(said[0].starts_with("Filed #1 "), "{said:?}");
+    assert_eq!(h.fetcher.urls.lock().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn b4_lines_in_a_note_are_kept() {
+    let h = harness();
+    h.say(
+        "m1",
+        "https://www.instagram.com/reel/q/\n\u{1F4CD} Cafe Blue, Delhi\ngreat coffee, loved it",
+    )
+    .await;
+    h.work().await;
+    let stored = h.get(1);
+    assert_eq!(
+        stored.note,
+        "\u{1F4CD} Cafe Blue, Delhi\ngreat coffee, loved it"
+    );
+    assert_eq!(stored.places.len(), 1, "{:?}", stored.places);
+    assert_eq!(stored.places[0].name, "Cafe Blue");
+    assert_eq!(stored.places[0].city.as_deref(), Some("Delhi"));
+}
+
+#[tokio::test]
+async fn b5_media_on_an_unlisted_host_is_reported() {
+    let h = harness();
+    let message = |mid: &str, id: &str, title: &str| {
+        json!({ "mid": mid, "attachments": [{ "type": "ig_reel", "payload": {
+            "reel_video_id": id, "title": title,
+            "url": "https://video.newcdn.example/x.mp4?id=".to_string() + id,
+        }}]})
+    };
+    h.deliver(OWNER, message("m1", "9", "nice momos")).await;
+    let said = h.work().await;
+    assert!(said[0].contains("couldn't read the video"), "{said:?}");
+    assert!(h.fetcher.urls.lock().unwrap().is_empty());
+
+    h.deliver(OWNER, message("m2", "10", "")).await;
+    let said = h.work().await;
+    assert!(said[0].contains("couldn't process #2"), "{said:?}");
+}
+
+#[tokio::test]
+async fn b9_a_latin_dish_name_finds_a_devanagari_caption() {
+    let h = harness();
+    h.deliver(OWNER, reel("m1", "1", "दिल्ली के मशहूर मोमो")).await;
+    h.work().await;
+    assert!(h.say("s1", "momos").await[0].contains("#1 "));
+    assert!(h.say("s2", "delhi ke momos").await[0].contains("#1 "));
+}
+
+#[tokio::test]
+async fn b10_unsending_one_of_two_shares_keeps_the_reel() {
+    let h = harness();
+    let mut first = reel("m1", "5", "momos");
+    first["text"] = json!("zebraword from the first");
+    h.deliver(OWNER, first).await;
+    h.work().await;
+    let mut second = reel("m2", "5", "momos");
+    second["text"] = json!("giraffeword from the second");
+    h.deliver(OWNER, second).await;
+    h.work().await;
+
+    h.unsend("m1").await;
+    assert_eq!(h.total(), 1);
+    // The unsent words go, the reel is processed again and stays quiet.
+    assert!(h.work().await.is_empty());
+    let stored = h.get(1);
+    assert_eq!(stored.note, "giraffeword from the second");
+    assert_eq!(stored.status, ReelStatus::Ready);
+    assert!(!format!("{stored:?}").contains("zebraword"));
+    assert_eq!(h.stored("zebraword"), 0);
+    assert!(h.say("s1", "zebraword").await[0].starts_with("Nothing saved matches"));
+
+    h.unsend("m2").await;
+    assert_eq!(h.total(), 0);
+    assert!(!h.data("media/1.mp4").exists());
+}
+
+#[tokio::test]
+async fn b16_a_requeued_reel_is_not_reported_as_failed() {
+    let h = harness();
+    h.deliver(OWNER, reel("m1", "1", "")).await;
+    h.fail_next_download();
+    let db = h.app.db.clone();
+    *h.fetcher.during.lock().unwrap() = Some(Box::new(move || {
+        db.requeue(1).unwrap();
+    }));
+    assert!(worker::run_one(&h.app).await.unwrap());
+    let said = h.messenger.take();
+    assert!(said.is_empty(), "{said:?}");
+    // The new job still runs and reports.
+    let said = h.work().await;
+    assert!(said[0].starts_with("Filed #1 "), "{said:?}");
+}
+
+/// Runs the binary with nothing from the caller's environment.
+fn cli(dir: &Path, envs: &[(&str, &str)], args: &[&str]) -> std::process::Output {
+    Command::new(env!("CARGO_BIN_EXE_reel-bot"))
+        .args(args)
+        .current_dir(dir)
+        .env_clear()
+        .env("PATH", std::env::var_os("PATH").unwrap())
+        .env("GEOCODER", "false")
+        .envs(envs.iter().copied())
+        .output()
+        .unwrap()
+}
+
+fn said(out: &std::process::Output) -> String {
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    )
+}
+
+fn cli_store(dir: &Path) -> Db {
+    files::prepare_data_dir(&dir.join("data")).unwrap();
+    Db::open(&dir.join("data/reel-bot.db")).unwrap()
+}
+
+fn file_key(path: &Path) -> String {
+    use sha2::Digest;
+    let digest = hex::encode(Sha256::digest(std::fs::read(path).unwrap()));
+    format!("cli-{}", &digest[..32])
+}
+
+fn waiting_reel(message_id: &str, caption: &str) -> reel_bot::types::NewReel {
+    reel_bot::types::NewReel {
+        sender_id: "cli".into(),
+        message_id: message_id.into(),
+        caption: caption.into(),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn b7_adding_again_repairs_a_reel_left_without_its_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let video = dir.path().join("clip.mp4");
+    make_video(&video);
+    // What an `add` that stopped after inserting leaves behind.
+    cli_store(dir.path())
+        .insert_reel(&waiting_reel(&file_key(&video), "street chowmein"))
+        .unwrap();
+    let out = cli(dir.path(), &[], &["add", "clip.mp4"]);
+    assert!(out.status.success(), "{}", said(&out));
+    assert!(
+        dir.path().join("data/media/1.mp4").is_file(),
+        "{}",
+        said(&out)
+    );
+    assert!(said(&cli(dir.path(), &[], &["add", "clip.mp4"])).contains("already added as #1"));
+}
+
+#[test]
+fn b11_doctor_refuses_what_serve_would() {
+    let dir = tempfile::tempdir().unwrap();
+    let instagram = [
+        ("IG_APP_SECRET", "test-secret"),
+        ("IG_VERIFY_TOKEN", "test-verify"),
+        ("IG_ACCESS_TOKEN", "test-token"),
+    ];
+    let good = cli(dir.path(), &instagram, &["doctor"]);
+    assert!(good.status.success(), "{}", said(&good));
+
+    for bad in [
+        [
+            instagram.as_slice(),
+            &[("IG_API_BASE", "http://graph.example")],
+        ]
+        .concat(),
+        vec![("ANTHROPIC_API_KEY", "test-key"), ("LLM_EFFORT", "turbo")],
+        vec![
+            ("GEOCODER", "true"),
+            ("GEOCODER_BASE_URL", "ftp://x.example"),
+        ],
+    ] {
+        let out = cli(dir.path(), &bad, &["doctor"]);
+        assert!(!out.status.success(), "{bad:?}: {}", said(&out));
+    }
+}
+
+#[test]
+fn b12_commands_process_only_their_own_reel() {
+    let dir = tempfile::tempdir().unwrap();
+    let video = dir.path().join("clip.mp4");
+    make_video(&video);
+    let server = cli_store(dir.path());
+    server.insert_reel(&waiting_reel("other", "momos")).unwrap();
+
+    let out = cli(
+        dir.path(),
+        &[],
+        &["add", "clip.mp4", "--caption", "chowmein"],
+    );
+    assert!(out.status.success(), "{}", said(&out));
+    assert_eq!(
+        server.get_reel(1).unwrap().unwrap().status,
+        ReelStatus::Pending,
+        "somebody else's job was run"
+    );
+    let out = cli(dir.path(), &[], &["reprocess", "2"]);
+    assert!(out.status.success(), "{}", said(&out));
+    assert_eq!(
+        server.get_reel(1).unwrap().unwrap().status,
+        ReelStatus::Pending
+    );
+
+    // While another live process holds the job, it is left to that one.
+    let held = server.claim_job(now(), 4200).unwrap().unwrap();
+    assert_eq!(held.reel_id, 1);
+    let out = cli(dir.path(), &[], &["reprocess", "1"]);
+    assert!(!out.status.success());
+    assert!(said(&out).contains("another process"), "{}", said(&out));
+}
+
+#[test]
+fn b13_a_second_interrupt_stops_at_once() {
+    use std::io::{BufRead, BufReader, Write};
+    let dir = tempfile::tempdir().unwrap();
+    let address = {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.local_addr().unwrap()
+    };
+    let mut child = Command::new(env!("CARGO_BIN_EXE_reel-bot"))
+        .arg("serve")
+        .current_dir(dir.path())
+        .env_clear()
+        .env("PATH", std::env::var_os("PATH").unwrap())
+        .env("GEOCODER", "false")
+        .env("BIND_ADDR", address.to_string())
+        .env("IG_APP_SECRET", "test-secret")
+        .env("IG_VERIFY_TOKEN", "test-verify")
+        .env("IG_ACCESS_TOKEN", "test-token")
+        .env("IG_API_BASE", "http://127.0.0.1:9/v1")
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut log = BufReader::new(child.stderr.take().unwrap()).lines();
+    assert!(log.any(|l| l.unwrap().contains("listening")));
+    let drain = std::thread::spawn(move || log.for_each(drop));
+
+    // A request still in flight makes the orderly stop wait.
+    let mut held = std::net::TcpStream::connect(address).unwrap();
+    let forged = "0".repeat(64);
+    write!(
+        held,
+        "POST /webhook HTTP/1.1\r\nhost: x\r\nx-hub-signature-256: sha256={forged}\r\ncontent-length: 100\r\n\r\nx"
+    )
+    .unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(300));
+
+    let interrupt = || {
+        let status = Command::new("kill")
+            .args(["-INT", &child.id().to_string()])
+            .status()
+            .unwrap();
+        assert!(status.success());
+    };
+    let start = std::time::Instant::now();
+    interrupt();
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    interrupt();
+    let status = child.wait().unwrap();
+    assert!(
+        start.elapsed() < std::time::Duration::from_secs(3),
+        "{:?}",
+        start.elapsed()
+    );
+    assert_eq!(status.code(), Some(130));
+    drain.join().unwrap();
+}
+
+/// Unsent words must not come back through a job that was already running.
+#[tokio::test]
+async fn b10_a_running_job_does_not_write_back_unsent_words() {
+    let h = harness();
+    let mut first = reel("m1", "5", "");
+    first["text"] = json!("zebraword");
+    h.deliver(OWNER, first).await;
+    h.deliver(OWNER, reel("m2", "5", "")).await;
+    let app = h.app.clone();
+    *h.fetcher.during.lock().unwrap() = Some(Box::new(move || {
+        app.db.delete_by_message(OWNER, "m1").unwrap();
+    }));
+    assert!(worker::run_one(&h.app).await.unwrap());
+    assert!(!format!("{:?}", h.get(1)).contains("zebraword"));
+    let said = h.work().await;
+    assert!(said[0].starts_with("Filed #1 "), "{said:?}");
+    assert!(!format!("{:?}", h.get(1)).contains("zebraword"));
+}
+
+#[tokio::test]
+async fn s1_nothing_of_a_deleted_reel_is_left_in_the_database_files() {
+    let h = harness();
+    h.deliver(OWNER, reel("m1", "1", "ZZCAPTIONWORD")).await;
+    let extraction = Extraction {
+        category: Category::Food,
+        summary: "ZZSUMMARYWORD".into(),
+        tags: vec!["zztagword".into()],
+        keywords: vec![],
+        places: vec![ExtractedPlace {
+            name: "Zzsecretcafe".into(),
+            city: None,
+            country: None,
+        }],
+    };
+    h.app
+        .db
+        .save_extraction(1, "ZZSPOKENWORD", &extraction)
+        .unwrap();
+    // Past the fake's first answer, which is a failure.
+    let geocoder = FakeGeocoder::default();
+    geocoder.queries.lock().unwrap().push("earlier".into());
+    background::geocode_pass(&h.app, &geocoder, &mut Default::default())
+        .await
+        .unwrap();
+    assert!(
+        h.app
+            .db
+            .geocode_cache_get("zzsecretcafe")
+            .unwrap()
+            .is_some()
+    );
+    h.unsend("m1").await;
+    for file in ["reel-bot.db", "reel-bot.db-wal"] {
+        let bytes = std::fs::read(h.data(file)).unwrap_or_default();
+        let text = String::from_utf8_lossy(&bytes).to_lowercase();
+        for word in ["zzcaption", "zzsummary", "zztag", "zzspoken", "zzsecret"] {
+            assert!(!text.contains(word), "{word} left in {file}");
+        }
+    }
+}

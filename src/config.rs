@@ -1,0 +1,239 @@
+//! Settings from the environment (and `.env`).
+
+use std::{collections::HashSet, net::SocketAddr, path::PathBuf};
+
+use anyhow::{Context, bail};
+
+/// A value that must never appear in logs.
+#[derive(Clone, Default)]
+pub struct Secret(String);
+
+impl Secret {
+    pub fn new(s: impl Into<String>) -> Self {
+        Self(s.into())
+    }
+    pub fn expose(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for Secret {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("<redacted>")
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LlmProvider {
+    Anthropic,
+    /// Keyword rules; needs no API key.
+    Heuristic,
+}
+
+#[derive(Debug, Clone)]
+pub struct InstagramConfig {
+    pub app_secret: Secret,
+    pub verify_token: Secret,
+    pub access_token: Secret,
+    /// Own account id; webhook events for any other recipient are ignored.
+    pub account_id: Option<String>,
+    pub api_base: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct Config {
+    pub data_dir: PathBuf,
+    pub bind_addr: SocketAddr,
+    /// `https://...` origin under which this server is reachable, without a trailing slash.
+    pub public_base_url: Option<String>,
+    pub api_token: Option<Secret>,
+    pub allowed_senders: HashSet<String>,
+    pub llm_provider: LlmProvider,
+    pub anthropic_api_key: Option<Secret>,
+    pub anthropic_base_url: Option<String>,
+    pub llm_model: String,
+    pub llm_effort: String,
+    pub whisper_model: Option<PathBuf>,
+    pub geocoder: bool,
+    pub geocoder_base_url: String,
+    pub keep_videos: bool,
+    pub max_video_bytes: u64,
+    /// Host suffixes media may be downloaded from.
+    pub media_hosts: Vec<String>,
+    /// Absent when running offline commands.
+    pub instagram: Option<InstagramConfig>,
+}
+
+const MIN_API_TOKEN_LEN: usize = 32;
+
+impl Config {
+    pub fn from_env() -> anyhow::Result<Self> {
+        Self::from_lookup(|k| std::env::var(k).ok())
+    }
+
+    pub fn from_lookup(get: impl Fn(&str) -> Option<String>) -> anyhow::Result<Self> {
+        let get = |k: &str| {
+            get(k)
+                .map(|v| v.trim().to_string())
+                .filter(|v| !v.is_empty())
+        };
+        let flag = |k: &str, default: bool| -> anyhow::Result<bool> {
+            match get(k).map(|v| v.to_ascii_lowercase()).as_deref() {
+                None => Ok(default),
+                Some("1" | "true" | "yes" | "on") => Ok(true),
+                Some("0" | "false" | "no" | "off") => Ok(false),
+                Some(_) => bail!("{k} must be true or false"),
+            }
+        };
+
+        let api_token = get("API_TOKEN");
+        if api_token
+            .as_ref()
+            .is_some_and(|t| t.len() < MIN_API_TOKEN_LEN)
+        {
+            bail!("API_TOKEN must be at least {MIN_API_TOKEN_LEN} characters");
+        }
+
+        let anthropic_api_key = get("ANTHROPIC_API_KEY").map(Secret);
+        let llm_provider = match get("LLM_PROVIDER")
+            .map(|v| v.to_ascii_lowercase())
+            .as_deref()
+        {
+            Some("anthropic") => LlmProvider::Anthropic,
+            Some("heuristic") => LlmProvider::Heuristic,
+            None if anthropic_api_key.is_some() => LlmProvider::Anthropic,
+            None => LlmProvider::Heuristic,
+            Some(_) => bail!("LLM_PROVIDER must be anthropic or heuristic"),
+        };
+        if llm_provider == LlmProvider::Anthropic && anthropic_api_key.is_none() {
+            bail!("LLM_PROVIDER=anthropic needs ANTHROPIC_API_KEY");
+        }
+
+        let instagram = match (
+            get("IG_APP_SECRET"),
+            get("IG_VERIFY_TOKEN"),
+            get("IG_ACCESS_TOKEN"),
+        ) {
+            (None, None, None) => None,
+            (Some(app_secret), Some(verify_token), Some(access_token)) => Some(InstagramConfig {
+                app_secret: Secret(app_secret),
+                verify_token: Secret(verify_token),
+                access_token: Secret(access_token),
+                account_id: get("IG_ACCOUNT_ID"),
+                api_base: trim_slash(
+                    get("IG_API_BASE")
+                        .unwrap_or_else(|| "https://graph.instagram.com/v27.0".into()),
+                ),
+            }),
+            _ => bail!("set all of IG_APP_SECRET, IG_VERIFY_TOKEN and IG_ACCESS_TOKEN, or none"),
+        };
+
+        let public_base_url = get("PUBLIC_BASE_URL").map(trim_slash);
+        if let Some(u) = &public_base_url {
+            let parsed = url::Url::parse(u).context("PUBLIC_BASE_URL is not a URL")?;
+            if parsed.scheme() != "https" || parsed.query().is_some() || parsed.fragment().is_some()
+            {
+                bail!("PUBLIC_BASE_URL must be a plain https URL");
+            }
+        }
+
+        let max_video_mb: u64 = match get("MAX_VIDEO_MB") {
+            None => 100,
+            Some(v) => v.parse().context("MAX_VIDEO_MB must be a number")?,
+        };
+        if !(1..=1024).contains(&max_video_mb) {
+            bail!("MAX_VIDEO_MB must be between 1 and 1024");
+        }
+
+        let list = |v: String| -> Vec<String> {
+            v.split(',')
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect()
+        };
+        let media_hosts: Vec<String> = list(
+            get("MEDIA_HOSTS").unwrap_or_else(|| "fbsbx.com,fbcdn.net,cdninstagram.com".into()),
+        )
+        .into_iter()
+        .map(|h| h.trim_start_matches('.').to_ascii_lowercase())
+        .collect();
+        if media_hosts.iter().any(|h| !h.contains('.')) {
+            bail!("MEDIA_HOSTS entries must be domain names");
+        }
+
+        Ok(Self {
+            data_dir: get("DATA_DIR").unwrap_or_else(|| "data".into()).into(),
+            bind_addr: get("BIND_ADDR")
+                .unwrap_or_else(|| "127.0.0.1:8080".into())
+                .parse()
+                .context("BIND_ADDR must look like 127.0.0.1:8080")?,
+            public_base_url,
+            api_token: api_token.map(Secret),
+            allowed_senders: list(get("ALLOWED_SENDER_IDS").unwrap_or_default())
+                .into_iter()
+                .collect(),
+            llm_provider,
+            anthropic_api_key,
+            anthropic_base_url: get("LLM_BASE_URL").map(trim_slash),
+            llm_model: get("LLM_MODEL").unwrap_or_else(|| "claude-haiku-5-5".into()),
+            llm_effort: get("LLM_EFFORT").unwrap_or_else(|| "low".into()),
+            whisper_model: get("WHISPER_MODEL").map(PathBuf::from),
+            geocoder: flag("GEOCODER", true)?,
+            geocoder_base_url: trim_slash(
+                get("GEOCODER_BASE_URL")
+                    .unwrap_or_else(|| "https://nominatim.openstreetmap.org".into()),
+            ),
+            keep_videos: flag("KEEP_VIDEOS", true)?,
+            max_video_bytes: max_video_mb * 1024 * 1024,
+            media_hosts,
+            instagram,
+        })
+    }
+}
+
+fn trim_slash(s: String) -> String {
+    s.trim_end_matches('/').to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashMap;
+
+    fn load(pairs: &[(&str, &str)]) -> anyhow::Result<Config> {
+        let map: HashMap<_, _> = pairs.iter().copied().collect();
+        Config::from_lookup(|k| map.get(k).map(|v| v.to_string()))
+    }
+
+    #[test]
+    fn defaults_are_local_and_closed() {
+        let c = load(&[]).unwrap();
+        assert!(c.bind_addr.ip().is_loopback());
+        assert!(c.allowed_senders.is_empty());
+        assert!(c.api_token.is_none() && c.instagram.is_none());
+        assert_eq!(c.llm_provider, LlmProvider::Heuristic);
+        assert_eq!(c.llm_model, "claude-haiku-5-5");
+    }
+
+    #[test]
+    fn rejects_unsafe_settings() {
+        assert!(load(&[("API_TOKEN", "short")]).is_err());
+        assert!(load(&[("PUBLIC_BASE_URL", "http://x.example")]).is_err());
+        assert!(load(&[("IG_APP_SECRET", "s")]).is_err());
+        assert!(load(&[("MEDIA_HOSTS", "com")]).is_err());
+        assert!(load(&[("MAX_VIDEO_MB", "0")]).is_err());
+        assert!(load(&[("LLM_PROVIDER", "anthropic")]).is_err());
+    }
+
+    #[test]
+    fn ignores_the_inherited_anthropic_base_url() {
+        let c = load(&[("ANTHROPIC_BASE_URL", "https://proxy.example")]).unwrap();
+        assert_eq!(c.anthropic_base_url, None);
+    }
+
+    #[test]
+    fn secrets_do_not_print() {
+        let c = load(&[("ANTHROPIC_API_KEY", "sk-very-secret")]).unwrap();
+        assert!(!format!("{c:?}").contains("very-secret"));
+    }
+}

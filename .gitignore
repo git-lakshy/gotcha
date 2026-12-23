@@ -1,0 +1,10 @@
+/target
+/data
+/models
+.env
+.env.*
+!.env.example
+# Project notes stay local and are never pushed
+*.md
+*.MD
+*.markdown

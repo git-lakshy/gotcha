@@ -1,0 +1,558 @@
+//! Turns queued reels into searchable ones.
+//!
+//! The rule throughout: keep the reel findable. A stage that cannot succeed is
+//! skipped and whatever text is left is still filed.
+
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
+
+use anyhow::anyhow;
+use tokio::{sync::watch, task::JoinHandle};
+
+use crate::{
+    db::Job,
+    download::MediaType,
+    error::StageError,
+    media,
+    types::{ExtractedPlace, Extraction, ExtractionInput, Reel, ReelStatus, now, truncate},
+};
+
+use super::{App, bot, files, links, replies, stopped, text::one_line};
+
+pub const MAX_ATTEMPTS: u32 = 5;
+/// The longest one attempt may run: a 10 minute download, a few minutes each of
+/// ffmpeg and the model, and local transcription, which has no limit of its own.
+/// Shorter than the lease, which cannot be renewed.
+const JOB_TIMEOUT: Duration = Duration::from_secs(60 * 60);
+pub const LEASE_SECS: i64 = 70 * 60;
+const POLL: Duration = Duration::from_secs(5);
+const SHUTDOWN_GRACE: Duration = Duration::from_secs(20);
+const FRAME_COUNT: u32 = 8;
+const FRAME_MAX_SIDE: u32 = 896;
+const MAX_TRANSCRIPT_BYTES: usize = 20_000;
+
+/// Seconds to wait after the given attempt, or `None` to give up.
+pub fn retry_delay(attempts: u32) -> Option<i64> {
+    match attempts {
+        0 | 1 => Some(60),
+        2 => Some(5 * 60),
+        3 => Some(30 * 60),
+        4 => Some(2 * 60 * 60),
+        _ => None,
+    }
+}
+
+enum Done {
+    /// The reel was deleted meanwhile.
+    Gone,
+    /// Complete, with nothing to report: a link saved on its own.
+    Silent,
+    /// Filed; the sender is told if they have not been. `caption_only` means the
+    /// media was unreadable.
+    Filed { caption_only: bool },
+}
+
+struct AbortOnDrop<T>(JoinHandle<T>);
+
+impl<T> Drop for AbortOnDrop<T> {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+fn db_error(e: anyhow::Error) -> StageError {
+    StageError::Transient(e)
+}
+
+/// Claims and runs one due job. False if there was none.
+pub async fn run_one(app: &Arc<App>) -> anyhow::Result<bool> {
+    let Some(job) = app.db.claim_job(now(), LEASE_SECS)? else {
+        return Ok(false);
+    };
+    run_job(app, job).await?;
+    Ok(true)
+}
+
+/// Runs a job this process has leased.
+pub async fn run_job(app: &Arc<App>, job: Job) -> anyhow::Result<()> {
+    let before = app.db.get_reel(job.reel_id)?;
+
+    // A job that keeps killing the process would otherwise be retried for ever.
+    let result = if job.attempts > MAX_ATTEMPTS {
+        Err(StageError::permanent(anyhow!("interrupted too many times")))
+    } else {
+        let task_app = Arc::clone(app);
+        let mut task = AbortOnDrop(tokio::spawn(async move {
+            let last = job.attempts >= MAX_ATTEMPTS;
+            tokio::time::timeout(JOB_TIMEOUT, attempt(&task_app, job, last))
+                .await
+                .unwrap_or_else(|_| Err(StageError::transient(anyhow!("timed out"))))
+        }));
+        // A panic surfaces here as a JoinError and stays inside this job.
+        (&mut task.0)
+            .await
+            .unwrap_or_else(|e| Err(StageError::transient(anyhow!("processing crashed: {e}"))))
+    };
+
+    settle(app, job, before.as_ref(), result).await
+}
+
+/// Runs jobs until none is due. Returns how many ran.
+pub async fn drain(app: &Arc<App>) -> anyhow::Result<usize> {
+    let mut count = 0;
+    while run_one(app).await? {
+        count += 1;
+    }
+    Ok(count)
+}
+
+/// Works until told to stop.
+pub async fn run(app: Arc<App>, mut shutdown: watch::Receiver<bool>) {
+    while !*shutdown.borrow() {
+        let step = run_one(&app);
+        tokio::pin!(step);
+        let worked = tokio::select! {
+            worked = &mut step => worked,
+            () = stopped(&mut shutdown) => {
+                // Give the current job a moment; the lease is released at next start.
+                match tokio::time::timeout(SHUTDOWN_GRACE, &mut step).await {
+                    Ok(worked) => worked,
+                    Err(_) => break,
+                }
+            }
+        };
+        match worked {
+            Ok(true) => continue,
+            Ok(false) => {}
+            Err(e) => {
+                tracing::error!(error = %app.redact(format!("{e:#}")), "worker could not use the database")
+            }
+        }
+        tokio::select! {
+            () = app.work.notified() => {}
+            () = tokio::time::sleep(POLL) => {}
+            () = stopped(&mut shutdown) => break,
+        }
+    }
+}
+
+fn has_extraction(reel: &Reel) -> bool {
+    reel.status == ReelStatus::Ready || !reel.summary.is_empty()
+}
+
+async fn settle(
+    app: &Arc<App>,
+    job: Job,
+    before: Option<&Reel>,
+    result: Result<Done, StageError>,
+) -> anyhow::Result<()> {
+    let mut notify = None;
+    // Whether the job is over and was still the reel's current one.
+    let mut finished = false;
+    // Set when the reel was filed, with whether only its text could be used.
+    let mut filed = None;
+    match result {
+        Ok(done) => {
+            let closed = app.db.complete_job(job.id)?;
+            finished = closed.existed;
+            if let (true, Done::Filed { caption_only }) = (closed.notify, done) {
+                filed = Some(caption_only);
+            }
+        }
+        Err(e) => {
+            let error = app.redact(&e);
+            match retry_delay(job.attempts).filter(|_| e.is_transient()) {
+                Some(delay) => {
+                    tracing::warn!(reel = job.reel_id, attempt = job.attempts, %error, "will retry");
+                    app.db.fail_job(job.id, &error, Some(now() + delay))?;
+                }
+                // Reprocessing failed, but what was there before is still good.
+                None if before.is_some_and(has_extraction) => {
+                    tracing::warn!(reel = job.reel_id, %error, "reprocessing failed; keeping the old result");
+                    // Not if the reel has been queued again meanwhile.
+                    if app.db.job_exists(job.id)? {
+                        restore(app, job.reel_id)?;
+                    }
+                    let closed = app.db.complete_job(job.id)?;
+                    finished = closed.existed;
+                    if closed.notify {
+                        filed = Some(false);
+                    }
+                }
+                None => {
+                    tracing::warn!(reel = job.reel_id, %error, "giving up");
+                    let closed = app.db.fail_job(job.id, &error, None)?;
+                    finished = closed.existed;
+                    if closed.notify {
+                        notify = before.map(|r| (r.sender_id.clone(), replies::gave_up(r.id)));
+                    }
+                }
+            }
+        }
+    }
+
+    match app.db.get_reel(job.reel_id)? {
+        // Deleted while we were working: take what we wrote with it.
+        None => {
+            files::remove_reel_files(&app.config.data_dir, job.reel_id);
+            notify = None;
+        }
+        Some(reel) => {
+            if let Some(caption_only) = filed
+                && reel.status == ReelStatus::Ready
+            {
+                notify = Some((
+                    reel.sender_id.clone(),
+                    replies::processed(&reel, caption_only),
+                ));
+            }
+            if finished && !app.config.keep_videos {
+                drop_video(app, &reel)?;
+            }
+        }
+    }
+
+    // Sent last: a reply that fails must not affect the job.
+    if let Some((to, text)) = notify.filter(|(to, _)| app.config.allowed_senders.contains(to)) {
+        bot::send_text(app, &to, &text).await;
+    }
+    Ok(())
+}
+
+/// Requeueing marks a reel pending; saving what it has marks it ready again.
+fn restore(app: &App, reel_id: i64) -> anyhow::Result<()> {
+    if let Some(reel) = app.db.get_reel(reel_id)?
+        && reel.status != ReelStatus::Ready
+    {
+        app.db
+            .save_extraction(reel.id, &reel.transcript, &current_extraction(&reel))?;
+    }
+    Ok(())
+}
+
+fn drop_video(app: &App, reel: &Reel) -> anyhow::Result<()> {
+    if let Some(video) = &reel.video_path {
+        files::remove(&app.config.data_dir, video);
+        files::remove(&app.config.data_dir, &files::send_rel(reel.id));
+        app.db
+            .set_media(reel.id, None, reel.thumbnail_path.as_deref())?;
+    }
+    Ok(())
+}
+
+/// Whether the reel is still as this attempt found it. A changed note means that
+/// words were added or taken back, and a new job will redo the work.
+fn same_reel(app: &App, reel: &Reel) -> Result<bool, StageError> {
+    Ok(app
+        .db
+        .get_reel(reel.id)
+        .map_err(db_error)?
+        .is_some_and(|now| {
+            now.sender_id == reel.sender_id
+                && now.message_id == reel.message_id
+                && now.source_url == reel.source_url
+                && now.note == reel.note
+                && now.created_at == reel.created_at
+        }))
+}
+
+/// Downloads the media and records it. `None` if the reel was deleted meanwhile.
+async fn download(app: &App, reel: &Reel, url: &str) -> Result<Option<String>, StageError> {
+    let data = &app.config.data_dir;
+    let part_rel = files::part_rel(reel.id);
+    files::remove(data, &part_rel);
+    let part = data.join(&part_rel);
+    let got = match app.services.fetcher.fetch(url, &part).await {
+        Ok(got) => got,
+        Err(e) => {
+            files::remove(data, &part_rel);
+            return Err(e);
+        }
+    };
+    if !same_reel(app, reel)? {
+        files::remove(data, &part_rel);
+        return Ok(None);
+    }
+    let ext = match got.media_type {
+        MediaType::Video => "mp4",
+        MediaType::Image => "jpg",
+    };
+    let rel = files::media_rel(reel.id, ext);
+    files::remove(data, &files::send_rel(reel.id));
+    tokio::fs::rename(&part, data.join(&rel))
+        .await
+        .map_err(StageError::transient)?;
+    if !app
+        .db
+        .set_media(reel.id, Some(&rel), reel.thumbnail_path.as_deref())
+        .map_err(db_error)?
+    {
+        files::remove(data, &rel);
+        return Ok(None);
+    }
+    Ok(Some(rel))
+}
+
+async fn transcribe(
+    app: &App,
+    video: &Path,
+    info: &media::MediaInfo,
+) -> Result<String, StageError> {
+    // Not the system's temporary directory: speech is as private as the video.
+    let dir =
+        files::temp_dir(&app.config.data_dir, app.db.owner_id()).map_err(StageError::transient)?;
+    let wav = dir.path().join("audio.wav");
+    if !media::extract_audio(video, info, &wav).await? {
+        return Ok(String::new());
+    }
+    let text = app.services.transcriber.transcribe(&wav).await?;
+    Ok(truncate(text.trim(), MAX_TRANSCRIPT_BYTES).to_string())
+}
+
+/// Frames and transcript. Losing the transcript is not an error on the last try.
+async fn analyse(
+    app: &App,
+    video: &Path,
+    last: bool,
+) -> Result<(Vec<Vec<u8>>, String), StageError> {
+    let info = media::probe(video).await?;
+    let frames = if info.has_video {
+        media::extract_frames(video, &info, FRAME_COUNT, FRAME_MAX_SIDE).await?
+    } else {
+        Vec::new()
+    };
+    let transcript = if info.has_audio {
+        match transcribe(app, video, &info).await {
+            Ok(text) => text,
+            Err(e) if e.is_transient() && !last => return Err(e),
+            Err(e) => {
+                tracing::warn!(error = %app.redact(e), "continuing without a transcript");
+                String::new()
+            }
+        }
+    } else {
+        String::new()
+    };
+    Ok((frames, transcript))
+}
+
+async fn write_thumbnail(app: &App, id: i64, frames: &[Vec<u8>]) -> Option<String> {
+    let frame = frames.get(frames.len() / 2)?;
+    let rel = files::thumb_rel(id);
+    match tokio::fs::write(app.config.data_dir.join(&rel), frame).await {
+        Ok(()) => Some(rel),
+        Err(e) => {
+            tracing::warn!(reel = id, error = %e, "could not write a thumbnail");
+            None
+        }
+    }
+}
+
+/// What is filed when no extractor result can be had.
+fn bare_extraction(reel: &Reel) -> Extraction {
+    let text = [&reel.note, &reel.caption]
+        .into_iter()
+        .find(|t| !t.trim().is_empty());
+    Extraction {
+        category: reel.category,
+        summary: text.map_or_else(|| "Saved link".to_string(), |t| one_line(t, 200)),
+        tags: Vec::new(),
+        keywords: Vec::new(),
+        places: Vec::new(),
+    }
+}
+
+fn current_extraction(reel: &Reel) -> Extraction {
+    Extraction {
+        category: reel.category,
+        summary: reel.summary.clone(),
+        tags: reel.tags.clone(),
+        keywords: reel.keywords.clone(),
+        places: reel
+            .places
+            .iter()
+            .map(|p| ExtractedPlace {
+                name: p.name.clone(),
+                city: p.city.clone(),
+                country: p.country.clone(),
+            })
+            .collect(),
+    }
+}
+
+fn save(
+    app: &App,
+    reel: &Reel,
+    transcript: &str,
+    extraction: &Extraction,
+) -> Result<bool, StageError> {
+    if !same_reel(app, reel)? {
+        return Ok(false);
+    }
+    let saved = app
+        .db
+        .save_extraction(reel.id, transcript, extraction)
+        .map_err(db_error)?;
+    if saved && !extraction.places.is_empty() {
+        app.places.notify_one();
+    }
+    Ok(saved)
+}
+
+/// One go at a job. An error is returned to be retried, or when nothing at all
+/// can be made of the reel. `last` turns retryable failures into fallbacks.
+async fn attempt(app: &App, job: Job, last: bool) -> Result<Done, StageError> {
+    let Some(reel) = app.db.get_reel(job.reel_id).map_err(db_error)? else {
+        return Ok(Done::Gone);
+    };
+    let data: &PathBuf = &app.config.data_dir;
+
+    let mut problem = None;
+    let mut video = reel
+        .video_path
+        .clone()
+        .filter(|rel| files::resolve(data, rel).is_some());
+    // A page link is kept as a link; anything else is meant to be the media.
+    let media = reel
+        .source_url
+        .as_deref()
+        .filter(|u| links::lasting(u).is_none());
+    if let (None, Some(url)) = (&video, media) {
+        if links::is_fetchable(url, &app.config.media_hosts) {
+            match download(app, &reel, url).await {
+                Ok(Some(rel)) => video = Some(rel),
+                Ok(None) => return Ok(Done::Gone),
+                Err(e) if e.is_transient() && !last => return Err(e),
+                Err(e) => problem = Some(e),
+            }
+        } else {
+            // The host only: the rest of the URL carries its signature.
+            let host = url::Url::parse(url)
+                .ok()
+                .and_then(|u| u.host_str().map(str::to_string));
+            tracing::warn!(
+                reel = reel.id,
+                ?host,
+                "not downloading the media: is the host missing from MEDIA_HOSTS?"
+            );
+            problem = Some(StageError::permanent(anyhow!(
+                "the media is not on an allowed host"
+            )));
+        }
+    }
+
+    let mut frames = Vec::new();
+    let mut transcript = String::new();
+    let mut thumbnail = None;
+    if let Some(rel) = &video {
+        match analyse(app, &data.join(rel), last).await {
+            Ok(result) => {
+                (frames, transcript) = result;
+                thumbnail = write_thumbnail(app, reel.id, &frames).await;
+                if thumbnail.is_some()
+                    && !app
+                        .db
+                        .set_media(reel.id, Some(rel), thumbnail.as_deref())
+                        .map_err(db_error)?
+                {
+                    return Ok(Done::Gone);
+                }
+            }
+            Err(e) if e.is_transient() && !last => return Err(e),
+            Err(e) => problem = Some(e),
+        }
+    }
+    if transcript.is_empty() {
+        transcript.clone_from(&reel.transcript);
+    }
+
+    // The video may be gone by the time a reel is processed again (new words, or
+    // words taken back). The stored thumbnail still shows what it was.
+    if frames.is_empty()
+        && thumbnail.is_none()
+        && let Some(rel) = &reel.thumbnail_path
+        && let Ok(image) = tokio::fs::read(data.join(rel)).await
+    {
+        frames.push(image);
+    }
+
+    let nothing = frames.is_empty()
+        && [&reel.caption, &reel.note, &transcript]
+            .iter()
+            .all(|t| t.trim().is_empty());
+    if nothing {
+        if let Some(e) = problem {
+            return Err(e);
+        }
+        // A pasted link with no words is complete as it is; anything else failed.
+        let is_link = reel
+            .source_url
+            .as_deref()
+            .is_some_and(|u| links::lasting(u).is_some());
+        if !is_link {
+            return Err(StageError::permanent(anyhow!(
+                "there is no video or text to analyse"
+            )));
+        }
+        save(app, &reel, &transcript, &bare_extraction(&reel))?;
+        return Ok(Done::Silent);
+    }
+
+    if let Some(e) = &problem {
+        tracing::warn!(reel = reel.id, error = %app.redact(e), "could not read the media; using the text");
+    }
+    let input = ExtractionInput {
+        caption: &reel.caption,
+        note: &reel.note,
+        transcript: &transcript,
+        frames: &frames,
+    };
+    let caption_only = problem.is_some();
+    let file = |extraction: Extraction| -> Result<Done, StageError> {
+        Ok(if save(app, &reel, &transcript, &extraction)? {
+            Done::Filed { caption_only }
+        } else {
+            Done::Gone
+        })
+    };
+    let error = match app.services.extractor.extract(input).await {
+        Ok(extraction) => return file(extraction),
+        Err(e) if e.is_transient() && !last => return Err(e),
+        Err(e) => e,
+    };
+    // Reprocessing: what is there already is better than what rules would give.
+    if has_extraction(&reel) {
+        if reel.status != ReelStatus::Ready {
+            save(app, &reel, &transcript, &current_extraction(&reel))?;
+        }
+        return Err(error);
+    }
+    tracing::warn!(reel = reel.id, error = %app.redact(&error), "extraction failed; using keyword rules");
+    match app.services.fallback.extract(input).await {
+        Ok(extraction) => file(extraction),
+        Err(_) => {
+            // Keep the transcript and a summary even though the job has failed.
+            save(app, &reel, &transcript, &bare_extraction(&reel))?;
+            Err(error)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn backs_off_then_gives_up() {
+        let delays: Vec<_> = (1..=MAX_ATTEMPTS).map(retry_delay).collect();
+        assert_eq!(delays, [Some(60), Some(300), Some(1800), Some(7200), None]);
+    }
+
+    #[test]
+    fn a_job_cannot_outlive_its_lease() {
+        assert!((JOB_TIMEOUT + SHUTDOWN_GRACE).as_secs() < LEASE_SECS as u64);
+    }
+}
