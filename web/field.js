@@ -79,6 +79,12 @@ Dot state(int slot, float seed) {
     d.p.x += sin(t * 0.28 + q) * 26.0;
   } else if (kind == 12) { // a reel's progress bar: left p, width q
     d.a *= d.p.x < p + q * fract(t * 0.13) ? 1.0 : 0.18;
+  } else if (kind == 14) { // a boomerang round p, q: thrown out and back, u_pile of the way
+    float turn = u_pile * 18.849556, out_ = u_pile * 6.2831853, c = cos(turn), s = sin(turn);
+    float deep = 0.5 - 0.5 * cos(out_);
+    d.p = vec2(p, q) + mat2(c, s, -s, c) * (d.p - vec2(p, q)) * (1.0 - 0.45 * deep);
+    d.p += vec2(-sin(out_) * u_stage.z * 0.3, -deep * u_stage.w * 0.3);
+    d.p += vec2(sin(t * 0.8 + seed * 6.28), cos(t * 0.65 + seed * 17.0)) * 0.6;
   } else if (kind == 13) { // the pile: order p
     float here = clamp((u_pile - p) / 1.6, 0.0, 1.0);
     float left = pow(1.0 - here, 3.0);

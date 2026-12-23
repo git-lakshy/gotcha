@@ -2021,11 +2021,28 @@ async fn the_web_library_opens_only_with_a_link_from_the_chat() {
 }
 
 #[tokio::test]
+async fn anyone_can_join_the_waitlist_once() {
+    let h = harness();
+    let join = |contact: &str| Some(serde_json::json!({ "contact": contact }));
+    for contact in ["Asha.K", "@asha.k", " a@b.in "] {
+        let answer = h.api("POST", "/waitlist", None, join(contact)).await;
+        assert_eq!(answer.status, StatusCode::OK, "{contact}");
+    }
+    for contact in ["", "two words", "a@b", "@", "=cmd()", "a@b@c.com"] {
+        let answer = h.api("POST", "/waitlist", None, join(contact)).await;
+        assert_eq!(answer.status, StatusCode::BAD_REQUEST, "{contact}");
+    }
+    assert_eq!(h.app.db.waitlist().unwrap(), ["@asha.k", "a@b.in"]);
+}
+
+#[tokio::test]
 async fn pages_are_public_and_run_only_their_own_scripts() {
     let h = harness();
     for (uri, kind) in [
         ("/", "text/html"),
         ("/app", "text/html"),
+        ("/join", "text/html"),
+        ("/assets/join.js", "text/javascript"),
         ("/assets/base.css", "text/css"),
         ("/assets/site.css", "text/css"),
         ("/assets/app.css", "text/css"),

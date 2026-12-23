@@ -101,6 +101,7 @@ pub fn router(app: Arc<App>) -> Router {
         )
         .nest("/api", api::router(&app))
         .nest("/app/api", web::api(&app))
+        .merge(web::waitlist())
         .layer(middleware::from_fn_with_state(
             Gate::new(OTHER_CONCURRENCY, REQUEST_TIMEOUT),
             limit,

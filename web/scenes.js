@@ -2,7 +2,7 @@
    in a box 100 wide and 125 tall; opacity in a drawing is dot density. */
 const GotchaScenes = (() => {
   const BLUE = 0, INK = 1, RED = 2, BLACK = 3, WHITE = 4;
-  const STILL = 0, FALL = 1, STEAM = 2, WATER = 3, SPRAY = 4, RAYS = 5, CLOUD = 6, PIN = 7, ROAD = 8, RING = 9, FEED = 10, BIRD = 11, PROGRESS = 12, PILE = 13;
+  const STILL = 0, FALL = 1, STEAM = 2, WATER = 3, SPRAY = 4, RAYS = 5, CLOUD = 6, PIN = 7, ROAD = 8, RING = 9, FEED = 10, BIRD = 11, PROGRESS = 12, PILE = 13, THROWN = 14;
   const TAU = Math.PI * 2;
   const mask = (a) => `rgba(0, 0, 0, ${a})`;
 
@@ -340,6 +340,26 @@ const GotchaScenes = (() => {
     });
   }
 
+  /** Two arms and a rounded elbow, centred on x, y. */
+  function boomerang(x, y, r) {
+    const wing = (g) => {
+      g.beginPath();
+      g.moveTo(x - r, y + r * 0.42);
+      g.bezierCurveTo(x - r * 0.62, y - r * 0.2, x - r * 0.22, y - r * 0.62, x, y - r * 0.62);
+      g.bezierCurveTo(x + r * 0.22, y - r * 0.62, x + r * 0.62, y - r * 0.2, x + r, y + r * 0.42);
+      g.bezierCurveTo(x + r * 1.04, y + r * 0.6, x + r * 0.82, y + r * 0.7, x + r * 0.68, y + r * 0.55);
+      g.bezierCurveTo(x + r * 0.4, y + r * 0.2, x + r * 0.16, y - r * 0.06, x, y - r * 0.06);
+      g.bezierCurveTo(x - r * 0.16, y - r * 0.06, x - r * 0.4, y + r * 0.2, x - r * 0.68, y + r * 0.55);
+      g.bezierCurveTo(x - r * 0.82, y + r * 0.7, x - r * 1.04, y + r * 0.6, x - r, y + r * 0.42);
+      g.closePath();
+    };
+    const spun = { kind: THROWN, p: x, q: y };
+    return [
+      { ...spun, color: BLUE, size: 1.9, draw: (g) => { wing(g); g.fillStyle = mask(0.55); g.fill(); } },
+      { ...spun, color: INK, weight: 1.6, draw: (g) => { wing(g); g.lineWidth = 3; g.stroke(); for (const side of [-1, 1]) { g.lineWidth = 2; g.beginPath(); g.moveTo(x + side * r * 0.7, y + r * 0.26); g.lineTo(x + side * r * 0.86, y + r * 0.1); g.moveTo(x + side * r * 0.76, y + r * 0.38); g.lineTo(x + side * r * 0.92, y + r * 0.22); g.stroke(); } } },
+    ];
+  }
+
   function pin(x, y, size, phase, count) {
     const dots = [], head = Math.round(count * 0.7), stem = Math.round(count * 0.2);
     const radius = 9 * size, cy = y - 25 * size;
@@ -356,5 +376,5 @@ const GotchaScenes = (() => {
     return dots;
   }
 
-  return { BLUE, INK, RED, BLACK, WHITE, STILL, WATER, RING, ROAD, FEED, PILE, PLACES, stipple, pack, place, shrink, frame, dust, pin, rand, reseed, mask };
+  return { BLUE, INK, RED, BLACK, WHITE, STILL, WATER, RING, ROAD, FEED, PILE, PLACES, stipple, pack, place, shrink, frame, dust, pin, boomerang, rand, reseed, mask };
 })();

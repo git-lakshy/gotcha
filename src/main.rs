@@ -16,7 +16,7 @@ use reel_bot::{
     app::{
         self, App, Services,
         background::{self, TokenRefresher},
-        files, replies, server, text, worker,
+        files, replies, server, text, web, worker,
     },
     config::{Config, LlmProvider},
     db::{Db, InsertOutcome, Job, Taken},
@@ -73,6 +73,12 @@ enum Command {
     Reprocess { id: i64 },
     /// Subscribe the Instagram account to message webhooks.
     Subscribe,
+    /// List the people on the waitlist, or take one off.
+    Waitlist {
+        /// The email or handle to remove.
+        #[arg(long)]
+        remove: Option<String>,
+    },
     /// Print the Instagram account id behind the access token.
     Whoami,
     /// Check configuration and tools.
@@ -170,6 +176,23 @@ async fn run(command: Command) -> anyhow::Result<()> {
             }
             files::remove_deleted(&config.data_dir, &deleted);
             println!("deleted #{id}");
+            Ok(())
+        }
+        Command::Waitlist { remove } => {
+            let db = open_store(&config)?;
+            let Some(raw) = remove else {
+                for contact in db.waitlist()? {
+                    println!("{contact}");
+                }
+                return Ok(());
+            };
+            let Some(contact) = web::contact(&raw) else {
+                bail!("not an email or a handle");
+            };
+            if !db.leave_waitlist(&contact)? {
+                bail!("not on the list");
+            }
+            println!("removed");
             Ok(())
         }
         Command::Reprocess { id } => {

@@ -34,10 +34,6 @@ h2 { font-size: var(--text-section); }
 .scene--hero .copy > p:first-of-type { color: var(--color-accent); font-weight: 600; }
 .copy p.meta { color: var(--color-muted); font-size: var(--text-sm); }
 
-.found { list-style: none; margin: 0; padding: 0; }
-.found li { display: flex; justify-content: space-between; gap: var(--space-md); border-top: var(--rule-hair) solid var(--color-rule); padding-block: var(--space-2xs); }
-.found .title { font-weight: 600; }
-.found .meta { text-align: right; }
 
 .hold { position: fixed; right: var(--gutter); bottom: var(--space-md); z-index: var(--z-raised); min-height: 44px; }
 
@@ -51,7 +47,7 @@ h2 { font-size: var(--text-section); }
 .kept .title { font-family: var(--font-display); font-weight: 800; font-size: var(--text-lg); line-height: 1.15; overflow-wrap: break-word; }
 .kept .meta { text-align: right; }
 .more { display: flex; justify-content: center; margin-top: var(--space-xl); }
-@media (scripting: enabled) { .kept:not(.all) li:nth-child(n + 7) { display: none; } }
+@media (scripting: enabled) { .kept li:nth-child(n + 7) { display: none; } }
 
 .pile-track { min-height: 100svh; background: var(--color-accent); color: var(--color-accent-ink); }
 @media (scripting: enabled) { .pile-track { min-height: 300svh; } }
@@ -67,7 +63,6 @@ h2 { font-size: var(--text-section); }
   .bar { gap: var(--space-sm); }
   .bar nav { display: none; }
   .hold { top: calc(var(--nav-h) + var(--space-2xs)); bottom: auto; }
-  .ask input { padding-inline: var(--space-md); }
   .pin { align-items: flex-end; }
   .copy { width: 100%; gap: var(--space-sm); background: var(--color-paper); padding-top: var(--space-sm); }
   .scene .copy > p { font-size: var(--text-md); }
@@ -77,3 +72,14 @@ h2 { font-size: var(--text-section); }
   .kept .meta { grid-column: 2; text-align: left; }
 }
 @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } .tags { transition: none; } }
+
+/* The waitlist page: one screen, the story told in three lines beside it. */
+.join .copy > p { max-width: 34ch; }
+.steps { list-style: none; margin: 0; padding: 0; }
+.steps li { padding-block: var(--space-2xs); border-top: var(--rule-hair) solid var(--color-rule); color: var(--color-muted); }
+.steps li[aria-current="step"] { color: var(--color-accent); font-weight: 600; }
+.join .copy p.meta { font-size: var(--text-sm); }
+@media (max-width: 56rem) {
+  .join .pin { position: static; padding-top: 34svh; }
+  .join .copy { padding-bottom: var(--space-lg); }
+}

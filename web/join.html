@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>gotcha: join the waitlist</title>
+<meta name="description" content="Saved reels get lost. With gotcha they come back, like a boomerang.">
+<link rel="icon" href="assets/pin.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Figtree:wght@400..700&amp;family=League+Spartan:wght@800&amp;display=swap">
+<link rel="stylesheet" href="assets/site.css">
+<script defer src="assets/scenes.js"></script>
+<script defer src="assets/field.js"></script>
+<script defer src="assets/join.js"></script>
+</head>
+<body class="join">
+<canvas class="field" aria-hidden="true"></canvas>
+<header class="bar">
+  <a class="mark" href="/" aria-label="gotcha, back to the story">gotcha</a>
+  <nav aria-label="Sections">
+    <a href="/#falls">How it works</a>
+    <a href="/#food">Food spots</a>
+    <a href="/#sunrise">Weekends</a>
+  </nav>
+</header>
+<main>
+  <section class="scene scene--hero">
+    <div class="pin"><div class="copy">
+      <h1>Lost reels come back.</h1>
+      <p>Like a boomerang. Join the waitlist to throw yours.</p>
+      <ol class="steps">
+        <li>You save a reel.</li>
+        <li>A thousand more bury it.</li>
+        <li>You ask, and it comes back.</li>
+      </ol>
+      <form class="ask signup">
+        <input name="contact" autocomplete="email" placeholder="Email or Instagram handle" aria-label="Email or Instagram handle" maxlength="254" required>
+        <button class="btn" type="submit">Join the waitlist</button>
+      </form>
+      <p class="meta" role="status">We keep only this, to tell you when there is room.</p>
+      <noscript><p class="meta">Joining needs JavaScript.</p></noscript>
+    </div></div>
+  </section>
+</main>
+<button type="button" class="btn btn--quiet hold">Pause</button>
+</body>
+</html>

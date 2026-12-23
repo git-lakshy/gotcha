@@ -8,7 +8,7 @@
 //! The library is one shared library: everyone on the allowlist sees all of it,
 //! here as in the chat.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use axum::{
     Extension, Json, Router,
@@ -19,7 +19,7 @@ use axum::{
     http::{StatusCode, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
-    routing::{get, patch},
+    routing::{get, patch, post},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -48,9 +48,11 @@ const HTML: &str = "text/html; charset=utf-8";
 const CSS: &str = "text/css; charset=utf-8";
 const JS: &str = "text/javascript; charset=utf-8";
 
-const ASSETS: [(&str, &str, &str); 11] = [
+const ASSETS: [(&str, &str, &str); 13] = [
     ("/", HTML, include_str!("../../web/index.html")),
     ("/app", HTML, include_str!("../../web/app.html")),
+    ("/join", HTML, include_str!("../../web/join.html")),
+    ("/assets/join.js", JS, include_str!("../../web/join.js")),
     ("/assets/base.css", CSS, include_str!("../../web/base.css")),
     ("/assets/site.css", CSS, include_str!("../../web/site.css")),
     ("/assets/app.css", CSS, include_str!("../../web/app.css")),
@@ -86,6 +88,77 @@ pub fn pages() -> Router<Arc<App>> {
             ];
             router.route(path, get(move || async move { (headers, body) }))
         })
+}
+
+/// The one thing a stranger may write, so it is kept small and slow.
+const JOINS_PER_MINUTE: u32 = 30;
+
+pub fn waitlist() -> Router<Arc<App>> {
+    let window = Arc::new(Mutex::new((0_i64, 0_u32)));
+    Router::new()
+        .route(
+            "/waitlist",
+            post(move |State(app): State<Arc<App>>, body| join(app, body, Arc::clone(&window))),
+        )
+        .layer(DefaultBodyLimit::max(1024))
+}
+
+#[derive(Debug, Deserialize)]
+struct Join {
+    contact: String,
+}
+
+/// JSON only, so another site cannot post here without the browser asking first.
+async fn join(
+    app: Arc<App>,
+    body: Result<Json<Join>, JsonRejection>,
+    window: Arc<Mutex<(i64, u32)>>,
+) -> ApiResult<Response> {
+    let refuse = |status: StatusCode, error: &str| {
+        Ok((status, Json(json!({ "error": error }))).into_response())
+    };
+    {
+        let mut window = window.lock().unwrap_or_else(PoisonError::into_inner);
+        let minute = now() / 60;
+        if window.0 != minute {
+            *window = (minute, 0);
+        }
+        window.1 = window.1.saturating_add(1);
+        if window.1 > JOINS_PER_MINUTE {
+            return refuse(StatusCode::TOO_MANY_REQUESTS, "too many at once");
+        }
+    }
+    let Json(Join { contact: raw }) = body?;
+    let Some(contact) = contact(&raw) else {
+        return Err(ApiError::BadRequest("not an email or a handle"));
+    };
+    if !blocking(&app, move |app| app.db.join_waitlist(&contact, now())).await? {
+        return refuse(StatusCode::SERVICE_UNAVAILABLE, "the list is full");
+    }
+    // The same answer whether or not they were already on it.
+    Ok(Json(json!({ "joined": true })).into_response())
+}
+
+/// An email address or an Instagram handle (kept as `@name`), lowercased.
+pub fn contact(raw: &str) -> Option<String> {
+    let text = raw.trim().to_ascii_lowercase();
+    let made_of = |s: &str, extra: &str| {
+        !s.is_empty()
+            && s.chars()
+                .all(|c| c.is_ascii_alphanumeric() || extra.contains(c))
+    };
+    let handle = |name: &str| (name.len() <= 30 && made_of(name, "._")).then(|| format!("@{name}"));
+    match text.split_once('@') {
+        None => handle(&text),
+        Some(("", name)) => handle(name),
+        Some((local, domain)) => (text.len() <= 254
+            && made_of(local, "._%+-")
+            && made_of(domain, ".-")
+            && domain.contains('.')
+            && !domain.starts_with(['.', '-'])
+            && !domain.ends_with(['.', '-']))
+        .then_some(text),
+    }
 }
 
 pub fn api(app: &Arc<App>) -> Router<Arc<App>> {
