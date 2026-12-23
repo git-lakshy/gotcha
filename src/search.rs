@@ -128,6 +128,7 @@ const FILLER: &[&str] = &[
     "this",
     "those",
     "to",
+    "top",
     "try",
     "video",
     "videos",
@@ -181,6 +182,40 @@ const PARTICLES: &[&str] = &[
 /// Filler that on its own asks to see everything.
 const BROWSE: &[&str] = &["all", "everything", "reel", "reels", "saved"];
 
+/// Two names for one city. People type either, and so do captions.
+const CITY_NAMES: &[(&str, &str)] = &[
+    ("bengaluru", "bangalore"),
+    ("chennai", "madras"),
+    ("gurugram", "gurgaon"),
+    ("kochi", "cochin"),
+    ("kolkata", "calcutta"),
+    ("mumbai", "bombay"),
+    ("mysuru", "mysore"),
+    ("varanasi", "banaras"),
+];
+
+pub(crate) fn other_name(word: &str) -> Option<&'static str> {
+    CITY_NAMES.iter().find_map(|&(a, b)| {
+        if word == a {
+            Some(b)
+        } else if word == b {
+            Some(a)
+        } else {
+            None
+        }
+    })
+}
+
+/// A count such as the "5" in "5 best" or "top 5": how many, not what.
+fn is_count(words: &[String], at: usize) -> bool {
+    let ranks = |w: Option<&String>| w.is_some_and(|w| w == "best" || w == "top");
+    words.get(at).is_some_and(|w| {
+        w.len() <= 2
+            && w.bytes().all(|b| b.is_ascii_digit())
+            && (ranks(words.get(at + 1)) || ranks(at.checked_sub(1).and_then(|i| words.get(i))))
+    })
+}
+
 #[derive(Debug, Default)]
 struct Parsed {
     /// Words to match against the text.
@@ -193,7 +228,12 @@ struct Parsed {
 impl Parsed {
     fn new(query: &SearchQuery<'_>) -> Self {
         let mut parsed = Self::default();
-        for word in split_words(truncate(query.text, MAX_QUERY_BYTES)) {
+        let words = split_words(truncate(query.text, MAX_QUERY_BYTES));
+        for (at, word) in words.iter().enumerate() {
+            if is_count(&words, at) {
+                continue;
+            }
+            let word = word.clone();
             if word == "mein" && parsed.words.last().is_some_and(|w| w == "chow") {
                 parsed.words.pop();
                 push_unique(&mut parsed.words, "chow mein".to_string());
@@ -283,6 +323,7 @@ fn split_words(text: &str) -> Vec<String> {
 fn variants(word: &str) -> Vec<String> {
     // The endings are ASCII, so words in other scripts are left as they are.
     let mut out = vec![word.to_string()];
+    out.extend(other_name(word).map(str::to_string));
     let len = word.chars().count();
     if let Some(stem) = word.strip_suffix("ies").filter(|_| len > 4) {
         out.push(format!("{stem}y"));
@@ -928,6 +969,26 @@ mod tests {
         let tagged = f.add_full(Category::Food, "dinner out tonight", &["ramen"], &[]);
         let mentioned = f.add(Category::Food, "dinner out, no soup, maybe ramen later");
         assert_eq!(f.find("ramen"), [tagged, mentioned]);
+    }
+
+    #[test]
+    fn a_city_is_found_by_either_name() {
+        let mut f = Fixture::new();
+        let old = f.add(Category::Food, "momos in Bangalore");
+        let new = f.add(Category::Food, "dosa in Bengaluru");
+        f.add(Category::Food, "vada pav in Bombay");
+        assert_eq!(f.sorted("bengaluru"), vec![old, new]);
+        assert_eq!(f.sorted("bangalore"), vec![old, new]);
+        assert_eq!(f.sorted("5 best food spots in bengaluru"), vec![old, new]);
+        assert_eq!(f.sorted("top 5 bangalore"), vec![old, new]);
+    }
+
+    #[test]
+    fn a_number_that_is_not_a_count_is_still_searched() {
+        let mut f = Fixture::new();
+        let studio = f.add(Category::Fitness, "studio 54 dance");
+        f.add(Category::Fitness, "dance class");
+        assert_eq!(f.find("studio 54"), vec![studio]);
     }
 
     #[test]

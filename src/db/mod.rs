@@ -305,10 +305,15 @@ impl Db {
         if needle.is_empty() {
             return Ok(Vec::new());
         }
-        let escaped = needle
-            .replace('\\', "\\\\")
-            .replace('%', "\\%")
-            .replace('_', "\\_");
+        let like = |needle: &str| {
+            let escaped = needle
+                .replace('\\', "\\\\")
+                .replace('%', "\\%")
+                .replace('_', "\\_");
+            format!("%{escaped}%")
+        };
+        let pattern = like(&needle);
+        let other = crate::search::other_name(&needle).map_or_else(|| pattern.clone(), like);
         let conn = self.lock();
         let ids = query_ids(
             &conn,
@@ -316,9 +321,10 @@ impl Db {
                  SELECT 1 FROM places p WHERE p.reel_id = r.id AND (
                      p.name_fold LIKE ?1 ESCAPE '\\'
                      OR p.city_fold LIKE ?1 ESCAPE '\\'
+                     OR p.city_fold LIKE ?3 ESCAPE '\\'
                      OR p.country_fold LIKE ?1 ESCAPE '\\'))
              ORDER BY r.created_at DESC, r.id DESC LIMIT ?2",
-            params![format!("%{escaped}%"), limit.min(MAX_LIMIT)],
+            params![pattern, limit.min(MAX_LIMIT), other],
         )?;
         load_reels(&conn, &ids)
     }
