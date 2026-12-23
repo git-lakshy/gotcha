@@ -8,3 +8,10 @@
 *.md
 *.MD
 *.markdown
+
+# Saved reels, the waitlist and everything else people give the bot
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
