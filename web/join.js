@@ -1,4 +1,4 @@
-/* The waitlist: a reel gets buried and comes back as a boomerang, round and round.
+/* The waitlist: a reel gets buried, and an elephant fetches it back, round and round.
    The form works whether or not the picture does. */
 (() => {
   const form = document.querySelector('.signup'), input = form.querySelector('input');
@@ -27,58 +27,93 @@
   const caption = document.querySelector('.steps'), steps = [...caption.children];
   const still = matchMedia('(prefers-reduced-motion: reduce)');
   const style = getComputedStyle(document.documentElement);
-  // How long each picture stays, in seconds. The last one is the flight.
-  const HOLD = [2.6, 2.4, 3.6], MORPH = 1.5;
+  // Two pictures: the saved reel, then the fetch. Seconds each stays after forming.
+  const HOLD = [2.6, 8.0], MORPH = 1.5;
+  // Seconds into the fetch: the shuffle ends, the trunk arrives, the reel is back.
+  const FOUND = 4.1, REACHED = 5.6, BACK = 7.2, END = MORPH + HOLD[1];
 
   let field = null, stage, W = 0, H = 0, N = 0, dpr = 1;
-  let step = 0, before = 0, since = 0, time = 2, last = 0, running = false;
+  let step = 0, before = 0, since = 0, time = 2, last = 0, running = false, plan;
   let paused = still.matches;
 
   const around = () => ({ x: stage.x - 24, y: stage.y - 24, w: stage.w + 48, h: stage.h + 48 });
 
-  function reel() {
+  const inside = (f) => ({ x: f.x - 24, y: f.y - 24, w: f.w + 48, h: f.h + 48 });
+
+  /** A reel of momos filling the box, in `count` dots. */
+  function reel(f, count) {
+    const framed = Math.round(count * 0.24);
+    const food = S.place(S.PLACES.momo(), f.x + f.w * 0.045, f.y + f.h * 0.13, (f.w * 0.79) / 100);
+    return S.stipple(food, count - framed, inside(f)).concat(S.stipple(S.frame(f), framed, inside(f)));
+  }
+
+  function whole() {
     let h = stage.h * 0.94, w = h * 0.56;
     if (w > stage.w * 0.86) { w = stage.w * 0.86; h = w / 0.56; }
-    const f = { x: stage.x + (stage.w - w) / 2, y: stage.y + (stage.h - h) / 2, w, h };
-    const framed = Math.round(N * 0.24);
-    const inside = S.place(S.PLACES.momo(), f.x + f.w * 0.045, f.y + f.h * 0.13, (f.w * 0.79) / 100);
-    return S.stipple(inside, N - framed, around()).concat(S.stipple(S.frame(f), framed, around()));
+    return reel({ x: stage.x + (stage.w - w) / 2, y: stage.y + (stage.h - h) / 2, w, h }, N);
   }
 
-  /** Rows of small reels: the one you wanted is somewhere in here. */
-  function buried() {
-    const cols = 9, rows = 7, w = stage.w / cols, h = stage.h / rows;
-    const cell = (g, c, r) => { g.beginPath(); g.roundRect(stage.x + c * w + w * 0.18, stage.y + r * h + h * 0.08, w * 0.64, h * 0.84, 4); };
-    const others = (g) => {
-      g.lineWidth = 1.6;
-      for (let c = 0; c < cols; c++) for (let r = 0; r < rows; r++) if (c !== 5 || r !== 3) { cell(g, c, r); g.stroke(); }
+  /** The elephant below, the wall of reels above, one of them the lost one. */
+  function fetching() {
+    const r = Math.min(stage.w * 0.15, stage.h * 0.13);
+    const head = { x: stage.x + stage.w * 0.3, y: stage.y + stage.h * 0.68 };
+    const cols = 9, rows = 4, lost = { col: 6, row: 1 };
+    const box = { x: stage.x, y: stage.y, w: stage.w, h: head.y - r * 1.4 - stage.y };
+    const cell = { x: box.x + (lost.col + 0.5) * box.w / cols, y: box.y + (lost.row + 0.5) * box.h / rows };
+    const w = Math.min(stage.w * 0.34, stage.h * 0.52 * 0.56), h = w / 0.56;
+    const home = { x: stage.x + stage.w * 0.76, y: stage.y + stage.h * 0.84 - h / 2 };
+    const small = Math.min(box.h / rows * 0.84, box.w / cols * 0.66 / 0.56) / h;
+    plan = {
+      r, w, h, cell, home, small,
+      base: { x: head.x, y: head.y + r * 0.5 },
+      rest: { x: head.x + r * 1.15, y: head.y + r * 1.5 },
+      wall: [box.x, box.w, cols, lost.row * cols + lost.col],
     };
-    return S.stipple([
-      { color: S.INK, alpha: 0.6, size: 1.4, draw: others },
-      { color: S.BLUE, size: 1.8, count: Math.round(N * 0.04), draw: (g) => { cell(g, 5, 3); g.fill(); } },
-    ], N, around());
+    const share = (part) => Math.round(N * part);
+    const card = S.held(reel({ x: home.x - w / 2, y: home.y - h / 2, w, h }, share(0.36)), home.x, home.y);
+    const parts = card.concat(S.elephant(head.x, head.y, r, share(0.27), around()), S.trunk(share(0.11), r * 0.27, r * 0.24), S.wall(share(0.24), box, cols, rows));
+    return parts.concat(S.dust(N - parts.length, around()));
   }
-
-  const home = () => ({ x: stage.x + stage.w / 2, y: stage.y + stage.h * 0.68, r: Math.min(stage.w * 0.3, stage.h * 0.3) });
 
   function build() {
-    const at = home();
-    // Fewer dots than the rest, so the grain shows instead of a solid shape.
-    const solid = Math.round(N * 0.4);
-    const thrown = S.stipple(S.boomerang(at.x, at.y, at.r), solid, around()).concat(S.dust(N - solid, around()));
-    [reel(), buried(), thrown].forEach((dots, i) => field.set(i, S.pack(dots)));
+    [whole(), fetching()].forEach((dots, i) => field.set(i, S.pack(dots)));
   }
 
+  const ease = (from, to) => (t) => { const k = Math.min(1, Math.max(0, (t - from) / (to - from))); return k * k * (3 - 2 * k); };
+  const lerp = (a, b, k) => ({ x: a.x + (b.x - a.x) * k, y: a.y + (b.y - a.y) * k });
+
+  /** Where everything in the fetch is, `t` seconds in. */
+  function fetchAt(t) {
+    const { r, h, cell, home, small, base, rest, wall } = plan;
+    const settle = 1 - Math.min(1, Math.max(0, (t - 0.4) / (FOUND - 0.7)));
+    const found = ease(FOUND - 0.3, FOUND + 0.1)(t), reach = ease(FOUND + 0.3, REACHED)(t), bring = ease(REACHED + 0.1, BACK)(t);
+    const size = small + (1 - small) * bring;
+    const card = lerp(cell, home, bring);
+    card.y -= Math.sin(bring * Math.PI) * r * 0.6;
+    // The tip holds the reel from underneath.
+    const grip = { x: card.x - plan.w * size * 0.12, y: card.y + h * size * 0.5 };
+    const tip = lerp(rest, grip, reach);
+    tip.x += Math.sin(time * 1.4) * 2.5; tip.y += Math.cos(time * 1.1) * 2;
+    return {
+      trunk: [base.x, base.y, tip.x, tip.y],
+      curl: r * (1.5 - 0.7 * bring), // it tightens under the weight
+      held: [card.x, card.y + (tip.y - grip.y) * reach, size],
+      wall,
+      // Whole cells at rest, so the shuffle lands square.
+      show: [14 * settle * settle, t < FOUND - 0.3 ? 0.16 : 0, found, bring],
+    };
+  }
+
+  const fetched = () => (step === 1 ? since : END);
+  const said = () => (step === 0 ? 0 : since < FOUND ? 1 : 2);
+
   function mark() {
-    steps.forEach((li, i) => (i === step ? li.setAttribute('aria-current', 'step') : li.removeAttribute('aria-current')));
+    steps.forEach((li, i) => (i === said() ? li.setAttribute('aria-current', 'step') : li.removeAttribute('aria-current')));
   }
 
   function draw() {
     const mix = Math.min(1, since / MORPH);
-    // The throw starts once the shape has formed and lands as the hold ends.
-    const flight = step === 2 ? Math.min(1, Math.max(0, (since - MORPH) / (HOLD[2] - 0.4))) : 0;
-    const eased = flight * flight * (3 - 2 * flight);
-    field.draw({ from: before, to: step, mix, time, pile: eased, stage, pointer: { x: -999, y: -999, strength: 0 } });
+    field.draw({ from: before, to: step, mix, time, pile: 0, stage, pointer: { x: -999, y: -999, strength: 0 }, fetch: fetchAt(fetched()) });
   }
 
   function tick(now) {
@@ -87,7 +122,8 @@
     last = now;
     since += dt;
     time = (time + dt) % 3600;
-    if (since > MORPH + HOLD[step]) { before = step; step = (step + 1) % HOLD.length; since = 0; mark(); }
+    if (since > MORPH + HOLD[step]) { before = step; step = (step + 1) % HOLD.length; since = 0; }
+    mark();
     draw();
     requestAnimationFrame(tick);
   }
@@ -122,7 +158,7 @@
     const count = 2048 * (W < 600 ? 6 : 10);
     if (!field || count !== N) { field?.free(); N = count; field = GotchaField.create(canvas, N, HOLD.length); }
     if (!field) { hold.hidden = true; return; }
-    field.colors(['--color-accent', '--color-ink', '--color-pin', '--color-stem', '--color-accent-ink'].map(rgb));
+    field.colors(['--color-accent', '--color-ink', '--color-pin', '--color-stem', '--color-accent-ink', '--color-muted'].map(rgb));
     field.resize(W, H, dpr);
     build();
     wake();
@@ -140,7 +176,7 @@
     resizing = setTimeout(() => { if (innerWidth !== W) layout(); }, 160);
   });
 
-  if (paused) { step = before = 2; since = MORPH; } // held still, it shows the boomerang
+  if (paused) { step = before = 1; since = END; } // held still, the reel is already back
   mark();
   layout();
 })();

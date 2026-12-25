@@ -2,7 +2,7 @@
    in a box 100 wide and 125 tall; opacity in a drawing is dot density. */
 const GotchaScenes = (() => {
   const BLUE = 0, INK = 1, RED = 2, BLACK = 3, WHITE = 4;
-  const STILL = 0, FALL = 1, STEAM = 2, WATER = 3, SPRAY = 4, RAYS = 5, CLOUD = 6, PIN = 7, ROAD = 8, RING = 9, FEED = 10, BIRD = 11, PROGRESS = 12, PILE = 13, THROWN = 14;
+  const STILL = 0, FALL = 1, STEAM = 2, WATER = 3, SPRAY = 4, RAYS = 5, CLOUD = 6, PIN = 7, ROAD = 8, RING = 9, FEED = 10, BIRD = 11, PROGRESS = 12, PILE = 13, TRUNK = 14, HELD = 15, WALL = 16, EAR = 17;
   const TAU = Math.PI * 2;
   const mask = (a) => `rgba(0, 0, 0, ${a})`;
 
@@ -340,24 +340,95 @@ const GotchaScenes = (() => {
     });
   }
 
-  /** Two arms and a rounded elbow, centred on x, y. */
-  function boomerang(x, y, r) {
-    const wing = (g) => {
-      g.beginPath();
-      g.moveTo(x - r, y + r * 0.42);
-      g.bezierCurveTo(x - r * 0.62, y - r * 0.2, x - r * 0.22, y - r * 0.62, x, y - r * 0.62);
-      g.bezierCurveTo(x + r * 0.22, y - r * 0.62, x + r * 0.62, y - r * 0.2, x + r, y + r * 0.42);
-      g.bezierCurveTo(x + r * 1.04, y + r * 0.6, x + r * 0.82, y + r * 0.7, x + r * 0.68, y + r * 0.55);
-      g.bezierCurveTo(x + r * 0.4, y + r * 0.2, x + r * 0.16, y - r * 0.06, x, y - r * 0.06);
-      g.bezierCurveTo(x - r * 0.16, y - r * 0.06, x - r * 0.4, y + r * 0.2, x - r * 0.68, y + r * 0.55);
-      g.bezierCurveTo(x - r * 0.82, y + r * 0.7, x - r * 1.04, y + r * 0.6, x - r, y + r * 0.42);
-      g.closePath();
-    };
-    const spun = { kind: THROWN, p: x, q: y };
-    return [
-      { ...spun, color: BLUE, size: 1.9, draw: (g) => { wing(g); g.fillStyle = mask(0.55); g.fill(); } },
-      { ...spun, color: INK, weight: 1.6, draw: (g) => { wing(g); g.lineWidth = 3; g.stroke(); for (const side of [-1, 1]) { g.lineWidth = 2; g.beginPath(); g.moveTo(x + side * r * 0.7, y + r * 0.26); g.lineTo(x + side * r * 0.86, y + r * 0.1); g.moveTo(x + side * r * 0.76, y + r * 0.38); g.lineTo(x + side * r * 0.92, y + r * 0.22); g.stroke(); } } },
-    ];
+  // The elephant of web/mark.svg, in its own units: head centre 200,166, radius 93.
+  const EARS = 'M160 100C105 52 34 66 32 140C30 214 80 262 122 250C158 240 172 200 168 160Z';
+  const INNER = 'M140 122C106 96 62 106 60 148C58 192 90 224 116 218C140 212 150 188 148 160Z';
+
+  /** Head, ears and eyes, `r` pixels round x, y. The trunk is made separately. */
+  function elephant(x, y, r, count, bounds) {
+    const k = r / 93;
+    const at = (g) => { g.translate(x - 200 * k, y - 166 * k); g.scale(k, k); };
+    const both = (g, paint) => { paint(); g.save(); g.translate(400, 0); g.scale(-1, 1); paint(); g.restore(); };
+    const head = (g) => { g.beginPath(); g.ellipse(200, 166, 92, 94, 0, 0, TAU); };
+    const eyes = (g, radius, dx = 0, dy = 0) => { g.beginPath(); for (const e of [164, 236]) { g.moveTo(e + dx + radius, 158 + dy); g.arc(e + dx, 158 + dy, radius, 0, TAU); } };
+    const layer = (color, draw, more) => ({ color, ...more, draw: (g) => { g.save(); at(g); draw(g); g.restore(); } });
+    const flap = { kind: EAR, p: x };
+    // A rim of paper keeps the head apart from the ears behind it.
+    const clear = (g) => { erase(g, () => head(g)); g.save(); g.globalCompositeOperation = 'destination-out'; g.lineWidth = 16; head(g); g.stroke(); g.restore(); };
+    return stipple([
+      layer(BLUE, (g) => {
+        const ear = new Path2D(EARS), inner = new Path2D(INNER);
+        both(g, () => { g.fillStyle = mask(0.8); g.fill(ear); });
+        both(g, () => { erase(g, () => g.fill(inner)); g.fillStyle = mask(0.2); g.fill(inner); });
+        clear(g);
+      }, flap),
+      layer(INK, (g) => {
+        g.lineWidth = 6; both(g, () => g.stroke(new Path2D(EARS)));
+        clear(g);
+      }, flap),
+      layer(BLUE, (g) => {
+        g.fillStyle = glow(g, 165, 125, 10, 150, 0.55, 1); head(g); g.fill();
+        g.lineWidth = 5; head(g); g.stroke();
+        erase(g, () => eyes(g, 25));
+      }, { weight: 1.5, size: 1.9 }),
+      layer(BLACK, (g) => {
+        eyes(g, 14, 2, 3); g.fill();
+        erase(g, () => eyes(g, 4.5, 7, -2));
+      }, { count: Math.round(count * 0.09), size: 2.2 }),
+    ], count, bounds);
+  }
+
+  /** Where each dot sits along and across the trunk; the graphics card bends it. */
+  function trunk(count, base, tip) {
+    return Array.from({ length: count }, (_, i) => {
+      const s = (i + rand()) / count;
+      const half = (base + (tip - base) * s) * (s > 0.96 ? Math.sqrt(1 - ((s - 0.96) / 0.05) ** 2) : 1);
+      const u = rand() * 2 - 1, edge = rand() < 0.3;
+      const across = (edge ? Math.sign(u) : u) * half;
+      const fold = [0.2, 0.3, 0.4].some((f) => Math.abs(s - f - (across / half) ** 2 * 0.015) < 0.008);
+      return [0, 0, fold ? INK : BLUE, fold || edge ? 1 : 0.55 + 0.4 * rand(), TRUNK, s, across, 1.4 + rand()];
+    });
+  }
+
+  /** Rows of small reels, each dot knowing its row and cell. */
+  function wall(count, box, cols, rows) {
+    const cw = box.w / cols, ch = box.h / rows;
+    const h = Math.min(ch * 0.84, cw * 0.66 / 0.56), w = h * 0.56;
+    const each = Math.floor(count / (cols * rows)), play = Math.floor(each * 0.45);
+    const dots = [];
+    for (let id = 0; id < cols * rows; id++) {
+      const row = Math.floor(id / cols), x = box.x + (id % cols + 0.5) * cw, y = box.y + (row + 0.5) * ch;
+      for (let i = 0; i < each; i++) {
+        let dx, dy, color = INK, alpha = 0.55;
+        if (i < play) { // a play triangle
+          let a = rand(), b = rand();
+          if (a + b > 1) { a = 1 - a; b = 1 - b; }
+          dx = w * (-0.16 + 0.4 * b); dy = w * (-0.22 + 0.44 * a + 0.22 * b);
+          color = BLUE; alpha = 0.85;
+        } else { // the outline, evenly round
+          let t = ((i - play) / (each - play)) * 2 * (w + h);
+          if (t < w) { dx = t - w / 2; dy = -h / 2; }
+          else if ((t -= w) < h) { dx = w / 2; dy = t - h / 2; }
+          else if ((t -= h) < w) { dx = w / 2 - t; dy = h / 2; }
+          else { dx = -w / 2; dy = h / 2 - (t - w); }
+        }
+        dots.push([x + dx, y + dy, color, alpha, WALL, row, id, 1.3 + rand() * 0.5]);
+      }
+    }
+    return dots;
+  }
+
+  /** A drawn reel, made movable: every dot measured from the reel's centre. */
+  function held(dots, cx, cy) {
+    return dots.map((d) => {
+      let [x, y, color, alpha, kind, p, q, size] = d;
+      if (kind === STEAM) { // it curls on the card while open; here it is set once
+        const f = Math.max(0, Math.min(1, (p - y) / q));
+        x += Math.sin(f * 8.5 + x * 0.013) * q * 0.055 * (0.25 + f);
+        alpha *= Math.min(1, f / 0.14) * (1 - f);
+      }
+      return [x, y, color, alpha, HELD, x - cx, y - cy, size];
+    });
   }
 
   function pin(x, y, size, phase, count) {
@@ -376,5 +447,5 @@ const GotchaScenes = (() => {
     return dots;
   }
 
-  return { BLUE, INK, RED, BLACK, WHITE, STILL, WATER, RING, ROAD, FEED, PILE, PLACES, stipple, pack, place, shrink, frame, dust, pin, boomerang, rand, reseed, mask };
+  return { BLUE, INK, RED, BLACK, WHITE, STILL, WATER, RING, ROAD, FEED, PILE, PLACES, stipple, pack, place, shrink, frame, dust, pin, elephant, trunk, wall, held, rand, reseed, mask };
 })();

@@ -14,7 +14,12 @@ uniform float u_mix, u_time, u_dpr, u_pile, u_alive;
 uniform vec2 u_view;
 uniform vec4 u_stage;
 uniform vec3 u_pointer;
-uniform vec3 u_colors[5];
+uniform vec3 u_colors[6];
+uniform vec4 u_trunk; // where it starts, where its tip is
+uniform float u_curl;
+uniform vec3 u_held;  // the carried reel: centre and size, 1 is full
+uniform vec4 u_wall;  // left, width, columns, the lost cell
+uniform vec4 u_show;  // shuffle in cells, blinking share, found, others dimmed
 out vec3 v_color;
 out float v_alpha, v_size;
 
@@ -79,12 +84,35 @@ Dot state(int slot, float seed) {
     d.p.x += sin(t * 0.28 + q) * 26.0;
   } else if (kind == 12) { // a reel's progress bar: left p, width q
     d.a *= d.p.x < p + q * fract(t * 0.13) ? 1.0 : 0.18;
-  } else if (kind == 14) { // a boomerang round p, q: thrown out and back, u_pile of the way
-    float turn = u_pile * 18.849556, out_ = u_pile * 6.2831853, c = cos(turn), s = sin(turn);
-    float deep = 0.5 - 0.5 * cos(out_);
-    d.p = vec2(p, q) + mat2(c, s, -s, c) * (d.p - vec2(p, q)) * (1.0 - 0.45 * deep);
-    d.p += vec2(-sin(out_) * u_stage.z * 0.3, -deep * u_stage.w * 0.3);
-    d.p += vec2(sin(t * 0.8 + seed * 6.28), cos(t * 0.65 + seed * 17.0)) * 0.6;
+  } else if (kind == 14) { // the trunk: p along it, q pixels across
+    vec2 p0 = u_trunk.xy, p3 = u_trunk.zw;
+    vec2 p1 = p0 + vec2(0.0, u_curl), p2 = p3 + vec2(-u_curl * 0.3, u_curl);
+    float r = 1.0 - p;
+    vec2 along = r * r * r * p0 + 3.0 * r * r * p * p1 + 3.0 * r * p * p * p2 + p * p * p * p3;
+    vec2 way = 3.0 * r * r * (p1 - p0) + 6.0 * r * p * (p2 - p1) + 3.0 * p * p * (p3 - p2);
+    d.p = along + normalize(vec2(-way.y, way.x) + 0.0001) * q;
+    d.p += vec2(sin(t * 0.8 + seed * 6.28), cos(t * 0.65 + seed * 17.0)) * 0.5;
+  } else if (kind == 15) { // the carried reel: p, q from its centre
+    d.p = u_held.xy + vec2(p, q) * u_held.z;
+    d.s *= clamp(u_held.z * 1.3, 0.55, 1.0);
+    d.a *= u_show.z;
+  } else if (kind == 16) { // a wall of reels: row p, cell q
+    float wide = u_wall.y / u_wall.z;
+    float centre = u_wall.x + (mod(q, u_wall.z) + 0.5) * wide;
+    float way = mod(p, 2.0) < 0.5 ? 1.0 : -1.0;
+    float now = u_wall.x + mod(centre - u_wall.x + way * u_show.x * wide, u_wall.y);
+    d.p.x += now - centre;
+    float luck = fract(sin(q * 12.9898 + floor(t * 6.0) * 78.233) * 43758.5453);
+    if (luck < u_show.y) {
+      d.c = u_colors[luck < u_show.y * 0.4 ? 2 : 5];
+      d.a = 1.0;
+      d.s *= 1.6;
+    }
+    d.a *= smoothstep(0.0, wide * 0.45, min(now - u_wall.x, u_wall.x + u_wall.y - now)) * (1.0 - 0.75 * u_show.w);
+    if (abs(q - u_wall.w) < 0.5) d.a *= 1.0 - u_show.z;
+  } else if (kind == 17) { // an ear, flapping round the head at p
+    d.p.x = p + (d.p.x - p) * (1.0 + 0.05 * sin(t * 2.4));
+    d.p += vec2(sin(t * 0.8 + seed * 6.28), cos(t * 0.65 + seed * 17.0)) * 0.5;
   } else if (kind == 13) { // the pile: order p
     float here = clamp((u_pile - p) / 1.6, 0.0, 1.0);
     float left = pow(1.0 - here, 3.0);
@@ -163,7 +191,7 @@ void main() {
       return null;
     }
     gl.useProgram(program);
-    uniforms = Object.fromEntries(['a', 'b', 'count', 'from', 'to', 'mix', 'time', 'dpr', 'pile', 'view', 'stage', 'pointer', 'colors']
+    uniforms = Object.fromEntries(['a', 'b', 'count', 'from', 'to', 'mix', 'time', 'dpr', 'pile', 'view', 'stage', 'pointer', 'colors', 'trunk', 'curl', 'held', 'wall', 'show']
       .map((name) => [name, gl.getUniformLocation(program, `u_${name}`)]));
     const rows = count / WIDE;
     textures = [0, 1].map((unit) => {
@@ -198,7 +226,7 @@ void main() {
         gl.uniform2f(uniforms.view, width, height);
         gl.uniform1f(uniforms.dpr, dpr);
       },
-      draw({ from, to, mix, time, pile, stage, pointer }) {
+      draw({ from, to, mix, time, pile, stage, pointer, fetch }) {
         gl.uniform1i(uniforms.from, from);
         gl.uniform1i(uniforms.to, to);
         gl.uniform1f(uniforms.mix, mix);
@@ -206,6 +234,13 @@ void main() {
         gl.uniform1f(uniforms.pile, pile);
         gl.uniform4f(uniforms.stage, stage.x, stage.y, stage.w, stage.h);
         gl.uniform3f(uniforms.pointer, pointer.x, pointer.y, pointer.strength);
+        if (fetch) {
+          gl.uniform4fv(uniforms.trunk, fetch.trunk);
+          gl.uniform1f(uniforms.curl, fetch.curl);
+          gl.uniform3fv(uniforms.held, fetch.held);
+          gl.uniform4fv(uniforms.wall, fetch.wall);
+          gl.uniform4fv(uniforms.show, fetch.show);
+        }
         gl.clear(gl.COLOR_BUFFER_BIT);
         gl.drawArrays(gl.POINTS, 0, count);
       },
