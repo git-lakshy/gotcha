@@ -50,7 +50,7 @@ const JS: &str = "text/javascript; charset=utf-8";
 const SVG: &str = "image/svg+xml";
 const PNG: &str = "image/png";
 
-const ASSETS: [(&str, &str, &[u8]); 15] = [
+const ASSETS: [(&str, &str, &[u8]); 16] = [
     ("/", HTML, include_bytes!("../../web/index.html")),
     ("/app", HTML, include_bytes!("../../web/app.html")),
     ("/join", HTML, include_bytes!("../../web/join.html")),
@@ -83,6 +83,11 @@ const ASSETS: [(&str, &str, &[u8]); 15] = [
         "/assets/mark.svg",
         SVG,
         include_bytes!("../../web/mark.svg"),
+    ),
+    (
+        "/assets/icon.svg",
+        SVG,
+        include_bytes!("../../web/icon.svg"),
     ),
     (
         "/assets/icon-32.png",

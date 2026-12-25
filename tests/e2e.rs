@@ -2052,6 +2052,7 @@ async fn pages_are_public_and_run_only_their_own_scripts() {
         ("/assets/landing.js", "text/javascript"),
         ("/assets/app.js", "text/javascript"),
         ("/assets/mark.svg", "image/svg+xml"),
+        ("/assets/icon.svg", "image/svg+xml"),
         ("/assets/icon-32.png", "image/png"),
         ("/assets/apple-touch-icon.png", "image/png"),
     ] {
