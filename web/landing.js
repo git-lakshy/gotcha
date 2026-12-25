@@ -18,9 +18,9 @@
   const MONTHS = ['July', 'August', 'September', 'October', 'November', 'December'];
   const newestFood = reels.filter((r) => r.cat === 'food' && r.place).slice(-5).reverse();
   const GEM = { place: 'Makalidurga', lat: 13.43, lon: 77.507 };
-  const CAPTIONS = { waterfall: 'go when it rains', momo: 'these momos, trust me', sunrise: '4 am start, worth it' };
+  const CAPTIONS = { waterfall: 'go when it rains', momo: 'these momos, trust me', christmas: 'go after dark', cocoa: 'cold evening, this one', sunrise: '4 am start, worth it' };
 
-  const NAMES = ['feed', 'falls-reel', 'falls', 'momo-reel', 'momo', 'sun-reel', 'sunrise', 'food', 'gem', 'pile'];
+  const NAMES = ['feed', 'falls-reel', 'falls', 'momo-reel', 'momo', 'xmas-reel', 'christmas', 'cocoa-reel', 'cocoa', 'sun-reel', 'sunrise', 'food', 'gem', 'pile'];
   const SLOT = Object.fromEntries(NAMES.map((n, i) => [n, i]));
 
   let W = 0, H = 0, N = 0, dpr = 1, narrow = false, stage, field = null;
@@ -213,6 +213,8 @@
     feed, food: () => cityMap(newestFood), gem: gemMap, pile: heap,
     'falls-reel': () => inReel('waterfall'), falls: () => open('waterfall'),
     'momo-reel': () => inReel('momo'), momo: () => open('momo'),
+    'xmas-reel': () => inReel('christmas'), christmas: () => open('christmas'),
+    'cocoa-reel': () => inReel('cocoa'), cocoa: () => open('cocoa'),
     'sun-reel': () => inReel('sunrise'), sunrise: () => open('sunrise'),
   };
 

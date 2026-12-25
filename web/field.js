@@ -105,6 +105,11 @@ Dot state(int slot, float seed) {
     }
     d.a *= smoothstep(0.0, wide * 0.45, min(now - u_wall.x, u_wall.x + u_wall.y - now)) * (1.0 - 0.75 * u_show.w);
     if (abs(q - u_wall.w) < 0.5) d.a *= 1.0 - u_show.z;
+  } else if (kind == 17) { // a string light, coming on at its own time p
+    float on = smoothstep(-0.3, 0.6, sin(t * 2.4 + p));
+    d.a *= 0.25 + 0.75 * on;
+    d.s *= 0.8 + 0.5 * on;
+    d.p += vec2(sin(t * 0.8 + seed * 6.28), cos(t * 0.65 + seed * 17.0)) * 0.5;
   } else if (kind == 13) { // the pile: order p
     float here = clamp((u_pile - p) / 1.6, 0.0, 1.0);
     float left = pow(1.0 - here, 3.0);

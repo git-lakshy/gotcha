@@ -2,7 +2,7 @@
    in a box 100 wide and 125 tall; opacity in a drawing is dot density. */
 const GotchaScenes = (() => {
   const BLUE = 0, INK = 1, RED = 2, BLACK = 3, WHITE = 4;
-  const STILL = 0, FALL = 1, STEAM = 2, WATER = 3, SPRAY = 4, RAYS = 5, CLOUD = 6, PIN = 7, ROAD = 8, RING = 9, FEED = 10, BIRD = 11, PROGRESS = 12, PILE = 13, THROWN = 14, HELD = 15, WALL = 16;
+  const STILL = 0, FALL = 1, STEAM = 2, WATER = 3, SPRAY = 4, RAYS = 5, CLOUD = 6, PIN = 7, ROAD = 8, RING = 9, FEED = 10, BIRD = 11, PROGRESS = 12, PILE = 13, THROWN = 14, HELD = 15, WALL = 16, TWINKLE = 17;
   const TAU = Math.PI * 2;
   const mask = (a) => `rgba(0, 0, 0, ${a})`;
 
@@ -309,7 +309,98 @@ const GotchaScenes = (() => {
       } })),
   ];
 
-  const PLACES = { waterfall, momo, sunrise };
+  const tiers = [ // a tree's skirts, top first
+    [[50, 28], [59, 43], [55, 43], [68, 57], [32, 57], [45, 43], [41, 43]],
+    [[50, 45], [62, 63], [56, 63], [76, 80], [24, 80], [44, 63], [38, 63]],
+    [[50, 65], [66, 84], [59, 84], [87, 106], [13, 106], [41, 84], [34, 84]],
+  ];
+  const baubles = [[47, 45], [57, 53], [39, 54], [52, 66], [66, 76], [34, 76], [49, 80], [60, 92], [40, 94], [74, 101], [24, 101], [52, 101]];
+  const wire = (i) => { const u = (i + 0.5) / 15; return [u * 100, 5 + Math.sin(((u * 3) % 1) * Math.PI) * 7]; };
+
+  const christmas = () => [
+    { color: BLUE, weight: 1.1, draw: (g) => {
+      for (const tier of [...tiers].reverse()) {
+        erase(g, () => poly(g, tier));
+        g.fillStyle = shade(g, 20, 40, 80, 100, 0.3, 0.9); poly(g, tier); g.fill();
+        g.lineWidth = 1.1; g.strokeStyle = mask(1); poly(g, tier); g.stroke();
+      }
+      for (const [x, y] of baubles) erase(g, () => oval(g, x, y, 3.6, 3.6));
+    } },
+    { color: INK, size: 1.6, weight: 1.5, draw: (g) => { for (const [x, y] of baubles) { g.fillStyle = glow(g, x - 1, y - 1, 0, 3.4, 0.35, 1); oval(g, x, y, 2.4, 2.4); g.fill(); } } },
+    { color: INK, draw: (g) => { // trunk, floor and two presents
+      g.fillStyle = shade(g, 44, 0, 56, 0, 0.5, 1); g.fillRect(45, 106, 10, 9);
+      g.lineWidth = 1; g.beginPath(); g.moveTo(6, 118); g.lineTo(94, 118); g.stroke();
+      for (const [x, y, w, h] of [[16, 107, 18, 11], [68, 109, 14, 9]]) {
+        erase(g, () => { g.beginPath(); g.rect(x - 1, y - 1, w + 2, h + 2); });
+        g.fillStyle = mask(0.25); g.fillRect(x, y, w, h);
+        g.lineWidth = 1.1; g.strokeRect(x, y, w, h);
+        g.beginPath(); g.moveTo(x + w / 2, y); g.lineTo(x + w / 2, y + h); g.moveTo(x, y + h * 0.42); g.lineTo(x + w, y + h * 0.42); g.stroke();
+        oval(g, x + w / 2 - 2.4, y - 1.6, 2.4, 1.5); g.stroke(); oval(g, x + w / 2 + 2.4, y - 1.6, 2.4, 1.5); g.stroke();
+      }
+    } },
+    { color: BLUE, size: 2, weight: 2.2, draw: (g) => { // the star
+      poly(g, Array.from({ length: 10 }, (_, i) => { const a = -Math.PI / 2 + (i * Math.PI) / 5, r = i % 2 ? 3.6 : 8.5; return [50 + Math.cos(a) * r, 24 + Math.sin(a) * r]; })); g.fill();
+    } },
+    { color: BLUE, kind: RAYS, p: 50, q: 24, alpha: 0.8, draw: (g) => {
+      g.lineWidth = 0.7; g.setLineDash([2.5, 2.5]);
+      for (let i = 0; i < 12; i++) { const a = (i / 12) * TAU + 0.26; g.beginPath(); g.moveTo(50 + Math.cos(a) * 11, 24 + Math.sin(a) * 11); g.lineTo(50 + Math.cos(a) * 20, 24 + Math.sin(a) * 20); g.stroke(); }
+      g.setLineDash([]);
+    } },
+    { color: INK, alpha: 0.6, size: 1.3, draw: (g) => { // the wire the street lights hang from
+      g.lineWidth = 0.5; g.beginPath(); for (let u = 0; u <= 100; u++) g.lineTo(u, 5 + Math.sin((((u / 100) * 3) % 1) * Math.PI) * 7); g.stroke();
+    } },
+    ...[0, 1, 2].map((turn) => ({ color: turn === 1 ? INK : BLUE, kind: TWINKLE, p: turn * 2.1, size: 2, weight: 2.4, draw: (g) => {
+      for (let i = turn; i < 15; i += 3) { const [x, y] = wire(i); oval(g, x, y + 3.2, 1.8, 2.5); g.fill(); }
+    } })),
+  ];
+
+  const mug = (g) => {
+    g.beginPath();
+    g.moveTo(22, 62); g.lineTo(72, 62); g.lineTo(69, 100);
+    g.bezierCurveTo(68, 110, 60, 113, 47, 113); g.bezierCurveTo(34, 113, 26, 110, 25, 100);
+    g.closePath();
+  };
+  const marshmallows = [[37, 61, -0.3], [49, 58, 0.25], [59, 63, -0.1]];
+
+  const cocoa = () => [
+    { color: BLUE, weight: 1.1, draw: (g) => {
+      g.fillStyle = shade(g, 22, 0, 72, 0, 0.18, 0.3, 0.85); mug(g); g.fill();
+      g.lineWidth = 1.5; g.strokeStyle = mask(1); mug(g); g.stroke();
+      g.lineWidth = 4.5; g.beginPath(); g.moveTo(71, 70); g.bezierCurveTo(91, 66, 91, 98, 69, 98); g.stroke();
+      erase(g, () => { g.beginPath(); g.rect(24, 80, 46, 9); });
+      erase(g, () => oval(g, 47, 62, 25, 6.5));
+      g.lineWidth = 1.2; g.beginPath(); g.ellipse(47, 113, 40, 7, 0, -0.15, Math.PI + 0.15); g.stroke();
+    } },
+    { color: INK, weight: 1.6, draw: (g) => { // the chocolate, and the band round the mug
+      g.fillStyle = mask(0.9); oval(g, 47, 62, 23, 5.6); g.fill();
+      g.lineWidth = 0.9; oval(g, 47, 62, 25.5, 7); g.stroke();
+      g.lineWidth = 0.8; g.beginPath(); g.moveTo(24.6, 80); g.lineTo(70.4, 80); g.moveTo(24.8, 89); g.lineTo(69.8, 89); g.stroke();
+      for (let x = 29; x < 68; x += 7.5) { poly(g, [[x, 84.5], [x + 2, 82.5], [x + 4, 84.5], [x + 2, 86.5]]); g.fill(); }
+      for (const [x, y, lean] of marshmallows) erase(g, () => { g.beginPath(); g.ellipse(x, y, 6.2, 4.8, lean, 0, TAU); });
+    } },
+    { color: BLUE, draw: (g) => { // marshmallows
+      for (const [x, y, lean] of marshmallows) {
+        g.save(); g.translate(x, y); g.rotate(lean);
+        g.fillStyle = shade(g, -5, -4, 5, 4, 0.05, 0.4); g.beginPath(); g.roundRect(-5, -3.8, 10, 7.6, 2.6); g.fill();
+        g.lineWidth = 0.8; g.strokeStyle = mask(1); g.stroke();
+        g.restore();
+      }
+    } },
+    { color: INK, draw: (g) => { // a biscuit and a cinnamon stick
+      g.fillStyle = glow(g, 83, 108, 1, 9, 0.15, 0.6); oval(g, 85, 110, 9, 6.5); g.fill();
+      g.lineWidth = 1; oval(g, 85, 110, 9, 6.5); g.stroke();
+      for (const [x, y] of [[82, 108], [87, 111], [86, 107], [81, 112]]) { oval(g, x, y, 1.1, 1.1); g.fill(); }
+      g.lineWidth = 3; g.beginPath(); g.moveTo(5, 108); g.lineTo(20, 119); g.stroke();
+    } },
+    { color: BLUE, kind: STEAM, p: 52, q: 48, alpha: 0.9, weight: 1.7, size: 1.6, draw: (g) => {
+      for (const [x, lean] of [[36, -1], [48, 1], [59, -1]]) {
+        g.strokeStyle = mask(0.6); g.lineWidth = 3.2;
+        g.beginPath(); g.moveTo(x + lean, 52); g.lineTo(x + lean, 6); g.stroke();
+      }
+    } },
+  ];
+
+  const PLACES = { waterfall, momo, christmas, cocoa, sunrise };
 
   function frame({ x, y, w, h }) {
     const r = w * 0.09, rail = x + w * 0.9, u = w * 0.035;
