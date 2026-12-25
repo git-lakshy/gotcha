@@ -46,6 +46,8 @@ const WAITLIST_MAX: i64 = 10_000;
 pub struct Db {
     conn: Arc<Mutex<Connection>>,
     owner: Arc<lease::Owner>,
+    /// The one sender whose reels this handle can see; `None` sees everyone's.
+    library: Option<Arc<str>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -164,7 +166,23 @@ impl Db {
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
             owner: Arc::new(lease::Owner::new(path)),
+            library: None,
         })
+    }
+
+    /// The same database, limited to one sender's reels: what they can list,
+    /// search, open, change and delete. Anything a person asks for goes through
+    /// this; only the operator and the worker use the unlimited handle.
+    #[must_use]
+    pub fn library(&self, sender_id: &str) -> Self {
+        Self {
+            library: Some(sender_id.into()),
+            ..self.clone()
+        }
+    }
+
+    pub(crate) fn only(&self) -> Option<&str> {
+        self.library.as_deref()
     }
 
     /// The connection, usable even after a panic elsewhere poisoned the mutex.
@@ -276,7 +294,8 @@ impl Db {
     }
 
     pub fn get_reel(&self, id: i64) -> anyhow::Result<Option<Reel>> {
-        load_reel(&self.lock(), id)
+        let reel = load_reel(&self.lock(), id)?;
+        Ok(reel.filter(|r| self.only().is_none_or(|s| r.sender_id == s)))
     }
 
     /// Newest first.
@@ -284,8 +303,9 @@ impl Db {
         let conn = self.lock();
         let ids = query_ids(
             &conn,
-            "SELECT id FROM reels ORDER BY created_at DESC, id DESC LIMIT ?1 OFFSET ?2",
-            params![limit.min(MAX_LIMIT), offset],
+            "SELECT id FROM reels WHERE ?3 IS NULL OR sender_id = ?3
+              ORDER BY created_at DESC, id DESC LIMIT ?1 OFFSET ?2",
+            params![limit.min(MAX_LIMIT), offset, self.only()],
         )?;
         load_reels(&conn, &ids)
     }
@@ -304,9 +324,9 @@ impl Db {
         let conn = self.lock();
         let ids = query_ids(
             &conn,
-            "SELECT id FROM reels WHERE category = ?1
+            "SELECT id FROM reels WHERE category = ?1 AND (?4 IS NULL OR sender_id = ?4)
               ORDER BY created_at DESC, id DESC LIMIT ?2 OFFSET ?3",
-            params![category.as_str(), limit.min(MAX_LIMIT), offset],
+            params![category.as_str(), limit.min(MAX_LIMIT), offset, self.only()],
         )?;
         load_reels(&conn, &ids)
     }
@@ -328,21 +348,25 @@ impl Db {
         let conn = self.lock();
         let ids = query_ids(
             &conn,
-            "SELECT r.id FROM reels r WHERE EXISTS (
+            "SELECT r.id FROM reels r WHERE (?4 IS NULL OR r.sender_id = ?4) AND EXISTS (
                  SELECT 1 FROM places p WHERE p.reel_id = r.id AND (
                      p.name_fold LIKE ?1 ESCAPE '\\'
                      OR p.city_fold LIKE ?1 ESCAPE '\\'
                      OR p.city_fold LIKE ?3 ESCAPE '\\'
                      OR p.country_fold LIKE ?1 ESCAPE '\\'))
              ORDER BY r.created_at DESC, r.id DESC LIMIT ?2",
-            params![pattern, limit.min(MAX_LIMIT), other],
+            params![pattern, limit.min(MAX_LIMIT), other, self.only()],
         )?;
         load_reels(&conn, &ids)
     }
 
     pub fn delete_reel(&self, id: i64) -> anyhow::Result<Deleted> {
         let (deleted, purged) = self.write(|tx| {
-            let ids = query_ids(tx, "SELECT id FROM reels WHERE id = ?1", [id])?;
+            let ids = query_ids(
+                tx,
+                "SELECT id FROM reels WHERE id = ?1 AND (?2 IS NULL OR sender_id = ?2)",
+                params![id, self.only()],
+            )?;
             delete_reels(tx, &ids)
         })?;
         self.flush_deleted(deleted.count + purged);
@@ -454,8 +478,9 @@ impl Db {
     /// Sets and locks the category. Returns false if the reel does not exist.
     pub fn set_category(&self, id: i64, category: Category) -> anyhow::Result<bool> {
         let changed = self.lock().execute(
-            "UPDATE reels SET category = ?2, category_locked = 1 WHERE id = ?1",
-            params![id, category.as_str()],
+            "UPDATE reels SET category = ?2, category_locked = 1
+              WHERE id = ?1 AND (?3 IS NULL OR sender_id = ?3)",
+            params![id, category.as_str(), self.only()],
         )?;
         Ok(changed > 0)
     }
@@ -463,14 +488,15 @@ impl Db {
     pub fn stats(&self) -> anyhow::Result<Stats> {
         let conn = self.lock();
         let count = |sql: &str| -> anyhow::Result<u64> {
-            let n: i64 = conn.query_row(sql, [], |r| r.get(0))?;
+            let n: i64 = conn.query_row(sql, [self.only()], |r| r.get(0))?;
             Ok(u64::try_from(n)?)
         };
         let mut by_category = Vec::new();
         for category in Category::ALL {
             let n: i64 = conn.query_row(
-                "SELECT count(*) FROM reels WHERE category = ?1",
-                [category.as_str()],
+                "SELECT count(*) FROM reels
+                  WHERE category = ?1 AND (?2 IS NULL OR sender_id = ?2)",
+                params![category.as_str(), self.only()],
                 |r| r.get(0),
             )?;
             if n > 0 {
@@ -480,11 +506,20 @@ impl Db {
         // Stable sort: ties stay in `Category::ALL` order.
         by_category.sort_by_key(|&(_, n)| std::cmp::Reverse(n));
         Ok(Stats {
-            total: count("SELECT count(*) FROM reels")?,
-            pending: count("SELECT count(*) FROM reels WHERE status = 'pending'")?,
-            failed: count("SELECT count(*) FROM reels WHERE status = 'failed'")?,
+            total: count("SELECT count(*) FROM reels WHERE ?1 IS NULL OR sender_id = ?1")?,
+            pending: count(
+                "SELECT count(*) FROM reels
+                  WHERE status = 'pending' AND (?1 IS NULL OR sender_id = ?1)",
+            )?,
+            failed: count(
+                "SELECT count(*) FROM reels
+                  WHERE status = 'failed' AND (?1 IS NULL OR sender_id = ?1)",
+            )?,
             by_category,
-            places: count("SELECT count(*) FROM places")?,
+            places: count(
+                "SELECT count(*) FROM places p JOIN reels r ON r.id = p.reel_id
+                  WHERE ?1 IS NULL OR r.sender_id = ?1",
+            )?,
         })
     }
 
@@ -614,7 +649,8 @@ impl Db {
                 "UPDATE reels SET status = 'pending', needs_notify = 1, summary = '',
                         source_url = CASE
                             WHEN ?2 IS NULL OR EXISTS (
-                                SELECT 1 FROM reels o WHERE o.source_url = ?2 AND o.id != ?1)
+                                SELECT 1 FROM reels o WHERE o.source_url = ?2 AND o.id != ?1
+                                   AND o.sender_id = reels.sender_id)
                             THEN source_url ELSE ?2 END,
                         video_path = CASE WHEN ?3 THEN NULL ELSE video_path END,
                         thumbnail_path = CASE WHEN ?3 THEN NULL ELSE thumbnail_path END
@@ -669,9 +705,10 @@ impl Db {
                FROM places p JOIN reels r ON r.id = p.reel_id
               WHERE p.lat IS NOT NULL AND p.lon IS NOT NULL
                 AND (?1 IS NULL OR r.category = ?1)
+                AND (?2 IS NULL OR r.sender_id = ?2)
               ORDER BY r.created_at DESC, r.id DESC, p.position, p.id",
         )?;
-        let rows = stmt.query_map([category.map(Category::as_str)], |r| {
+        let rows = stmt.query_map(params![category.map(Category::as_str), self.only()], |r| {
             Ok(MapPlace {
                 place_id: r.get(0)?,
                 reel_id: r.get(1)?,
@@ -992,9 +1029,9 @@ fn insert(tx: &Transaction<'_>, reel: &NewReel) -> anyhow::Result<InsertOutcome>
                  SELECT id, 1 AS rank FROM reels
                   WHERE sender_id = ?1 AND message_id = ?2 AND attachment_index = ?3
                  UNION ALL
-                 SELECT id, 2 FROM reels WHERE reel_video_id = ?4
+                 SELECT id, 2 FROM reels WHERE sender_id = ?1 AND reel_video_id = ?4
                  UNION ALL
-                 SELECT id, 3 FROM reels WHERE source_url = ?5
+                 SELECT id, 3 FROM reels WHERE sender_id = ?1 AND source_url = ?5
              ) ORDER BY rank, id LIMIT 1",
             params![
                 reel.sender_id,

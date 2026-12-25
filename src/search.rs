@@ -26,11 +26,12 @@ impl Db {
         let limit = limit.min(MAX_LIMIT);
         let parsed = Parsed::new(query);
         let conn = self.lock();
-        let mut ids = find(&conn, &parsed, query.category, limit)?;
+        let only = self.only();
+        let mut ids = find(&conn, &parsed, query.category, limit, only)?;
         // Only words found nowhere are touched, so "chowmien delhi" is mended
         // even though "delhi" already matches.
-        if let Some(corrected) = correct(&conn, &parsed, query.category)? {
-            let retry = find(&conn, &corrected, query.category, limit)?;
+        if let Some(corrected) = correct(&conn, &parsed, query.category, only)? {
+            let retry = find(&conn, &corrected, query.category, limit, only)?;
             if !retry.is_empty() {
                 ids = retry;
             }
@@ -358,10 +359,11 @@ fn join(words: &[String], operator: &str) -> String {
         .join(operator)
 }
 
-fn matches_word(conn: &Connection, word: &str) -> anyhow::Result<bool> {
+fn matches_word(conn: &Connection, word: &str, only: Option<&str>) -> anyhow::Result<bool> {
     let found = conn.query_row(
-        "SELECT EXISTS (SELECT 1 FROM reels_fts WHERE reels_fts MATCH ?1)",
-        [expression(word)],
+        "SELECT EXISTS (SELECT 1 FROM reels_fts JOIN reels r ON r.id = reels_fts.rowid
+          WHERE reels_fts MATCH ?1 AND (?2 IS NULL OR r.sender_id = ?2))",
+        params![expression(word), only],
         |r| r.get(0),
     )?;
     Ok(found)
@@ -406,6 +408,7 @@ fn correct(
     conn: &Connection,
     parsed: &Parsed,
     filter: Option<Category>,
+    only: Option<&str>,
 ) -> anyhow::Result<Option<Parsed>> {
     type Rank = (usize, Reverse<usize>, Reverse<i64>);
     struct Unknown<'a> {
@@ -420,7 +423,7 @@ fn correct(
         if unknown.len() < MAX_CORRECTIONS
             && chars.len() >= MIN_CORRECTABLE
             && chars.iter().all(|c| c.is_alphabetic())
-            && !matches_word(conn, word)?
+            && !matches_word(conn, word, only)?
         {
             let max = if chars.len() >= LONG_WORD { 2 } else { 1 };
             unknown.push(Unknown {
@@ -465,7 +468,10 @@ fn correct(
             };
             let start = u.chars.iter().zip(&chars).take_while(|(a, b)| a == b);
             let rank = (d, Reverse(start.count()), Reverse(used));
-            if u.best.as_ref().is_none_or(|(best, _)| rank < *best) {
+            // The index is shared, so a spelling from another library must not win.
+            if u.best.as_ref().is_none_or(|(best, _)| rank < *best)
+                && (only.is_none() || matches_word(conn, &term, only)?)
+            {
                 u.best = Some((rank, term.clone()));
             }
         }
@@ -507,12 +513,14 @@ fn matching(
     categories: Option<&str>,
     mention: Option<&str>,
     limit: u32,
+    only: Option<&str>,
 ) -> anyhow::Result<Vec<i64>> {
     // Column weights: caption, note, transcript, summary, tags, keywords, places.
     query_ids(
         conn,
         "SELECT r.id FROM reels_fts JOIN reels r ON r.id = reels_fts.rowid
           WHERE reels_fts MATCH ?1
+            AND (?5 IS NULL OR r.sender_id = ?5)
             AND (?2 IS NULL
                  OR instr(?2, ',' || r.category || ',') > 0
                  OR (?3 IS NOT NULL
@@ -520,17 +528,23 @@ fn matching(
           ORDER BY bm25(reels_fts, 2.0, 4.0, 1.0, 5.0, 8.0, 3.0, 7.0),
                    r.created_at DESC, r.id DESC
           LIMIT ?4",
-        params![expression, categories, mention, limit],
+        params![expression, categories, mention, limit, only],
     )
 }
 
-fn newest(conn: &Connection, categories: Option<&str>, limit: u32) -> anyhow::Result<Vec<i64>> {
+fn newest(
+    conn: &Connection,
+    categories: Option<&str>,
+    limit: u32,
+    only: Option<&str>,
+) -> anyhow::Result<Vec<i64>> {
     query_ids(
         conn,
         "SELECT id FROM reels
-          WHERE ?1 IS NULL OR instr(?1, ',' || category || ',') > 0
+          WHERE (?1 IS NULL OR instr(?1, ',' || category || ',') > 0)
+            AND (?3 IS NULL OR sender_id = ?3)
           ORDER BY created_at DESC, id DESC LIMIT ?2",
-        params![categories, limit],
+        params![categories, limit, only],
     )
 }
 
@@ -539,12 +553,13 @@ fn all_then_any(
     words: &[String],
     categories: Option<&str>,
     limit: u32,
+    only: Option<&str>,
 ) -> anyhow::Result<Vec<i64>> {
-    let ids = matching(conn, &join(words, " AND "), categories, None, limit)?;
+    let ids = matching(conn, &join(words, " AND "), categories, None, limit, only)?;
     if !ids.is_empty() || words.len() < 2 {
         return Ok(ids);
     }
-    matching(conn, &join(words, " OR "), categories, None, limit)
+    matching(conn, &join(words, " OR "), categories, None, limit, only)
 }
 
 fn find(
@@ -552,6 +567,7 @@ fn find(
     parsed: &Parsed,
     filter: Option<Category>,
     limit: u32,
+    only: Option<&str>,
 ) -> anyhow::Result<Vec<i64>> {
     let filter = filter.map(|c| category_set(&[c]).unwrap_or_default());
     let filter = filter.as_deref();
@@ -566,25 +582,25 @@ fn find(
 
     let Some(first) = words.first() else {
         if named.is_some() {
-            let ids = newest(conn, named, limit)?;
+            let ids = newest(conn, named, limit, only)?;
             if !ids.is_empty() {
                 return Ok(ids);
             }
             // Nothing is filed there; show what at least mentions it.
-            return matching(conn, &join(&names, " OR "), None, None, limit);
+            return matching(conn, &join(&names, " OR "), None, None, limit, only);
         }
         if filter.is_some() || parsed.filler.iter().any(|w| BROWSE.contains(&w.as_str())) {
-            return newest(conn, filter, limit);
+            return newest(conn, filter, limit, only);
         }
         // Nothing but filler, as in "the who": take it literally.
         if parsed.filler.is_empty() {
             return Ok(Vec::new());
         }
-        return all_then_any(conn, &parsed.filler, None, limit);
+        return all_then_any(conn, &parsed.filler, None, limit, only);
     };
 
     if named.is_none() {
-        return all_then_any(conn, words, filter, limit);
+        return all_then_any(conn, words, filter, limit, only);
     }
 
     // A category word narrows to that category, but must not hide a reel that says
@@ -596,21 +612,21 @@ fn find(
         join(words, " AND "),
         expression(first)
     );
-    let ids = matching(conn, &ranked, named, Some(&mention), limit)?;
+    let ids = matching(conn, &ranked, named, Some(&mention), limit, only)?;
     if !ids.is_empty() {
         return Ok(ids);
     }
     // Every word somewhere else beats only some of them inside the category.
-    let ids = matching(conn, &join(words, " AND "), None, None, limit)?;
+    let ids = matching(conn, &join(words, " AND "), None, None, limit, only)?;
     if !ids.is_empty() {
         return Ok(ids);
     }
-    let ids = matching(conn, &join(words, " OR "), named, None, limit)?;
+    let ids = matching(conn, &join(words, " OR "), named, None, limit, only)?;
     if !ids.is_empty() {
         return Ok(ids);
     }
     let everything = format!("{} OR {mention}", join(words, " OR "));
-    matching(conn, &everything, None, None, limit)
+    matching(conn, &everything, None, None, limit, only)
 }
 
 #[cfg(test)]

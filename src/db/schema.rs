@@ -101,8 +101,18 @@ const V3: &str = "
 CREATE TABLE waitlist (contact TEXT PRIMARY KEY, added_at INTEGER NOT NULL);
 ";
 
+// Each sender has a library of their own, so a reel is only a duplicate within one.
+const V4: &str = "
+DROP INDEX reels_video_id;
+DROP INDEX reels_source_url;
+CREATE UNIQUE INDEX reels_video_id ON reels (sender_id, reel_video_id)
+    WHERE reel_video_id IS NOT NULL;
+CREATE UNIQUE INDEX reels_source_url ON reels (sender_id, source_url)
+    WHERE source_url IS NOT NULL;
+";
+
 /// Append only; never edit a released entry.
-const MIGRATIONS: &[&str] = &[V1, V2, V3];
+const MIGRATIONS: &[&str] = &[V1, V2, V3, V4];
 
 pub(super) fn migrate(conn: &mut Connection) -> anyhow::Result<()> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;

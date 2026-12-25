@@ -5,8 +5,8 @@
 //! travels in the URL fragment, which browsers never send to a server, so it
 //! stays out of access logs.
 //!
-//! The library is one shared library: everyone on the allowlist sees all of it,
-//! here as in the chat.
+//! Each sender has a library of their own: the token names them, and every
+//! request here is answered from their reels only, as in the chat.
 
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -25,6 +25,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::{
+    db::Db,
     search::SearchQuery,
     types::{Category, Reel, ReelStatus, now, truncate},
 };
@@ -194,7 +195,7 @@ pub fn api(app: &Arc<App>) -> Router<Arc<App>> {
     Router::new()
         .route("/me", get(me))
         .route("/reels", get(reels))
-        .route("/reels/{id}", patch(recategorize).delete(api::remove))
+        .route("/reels/{id}", patch(recategorize).delete(remove))
         .route("/reels/{id}/thumb", get(thumb))
         .route("/places", get(places))
         .fallback(|| async { ApiError::NotFound })
@@ -205,9 +206,16 @@ pub fn api(app: &Arc<App>) -> Router<Arc<App>> {
         ))
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 struct Viewer {
+    sender: Arc<str>,
     expires: i64,
+}
+
+impl Viewer {
+    fn library(&self, app: &App) -> Db {
+        app.db.library(&self.sender)
+    }
 }
 
 async fn require_session(
@@ -226,7 +234,10 @@ async fn require_session(
         .and_then(|token| sessions.verify(token, now()))
         // Leaving the allowlist ends the session at once.
         .filter(|(sender, _)| app.config.allowed_senders.contains(*sender))
-        .map(|(_, expires)| Viewer { expires });
+        .map(|(sender, expires)| Viewer {
+            sender: sender.into(),
+            expires,
+        });
     let Some(viewer) = viewer else {
         let body = json!({ "error": "this link has expired or is not valid" });
         return (StatusCode::UNAUTHORIZED, Json(body)).into_response();
@@ -239,7 +250,8 @@ async fn me(
     State(app): State<Arc<App>>,
     Extension(viewer): Extension<Viewer>,
 ) -> ApiResult<Json<Value>> {
-    let stats = blocking(&app, |app| app.db.stats()).await?;
+    let db = viewer.library(&app);
+    let stats = blocking(&app, move |_| db.stats()).await?;
     Ok(Json(json!({
         "total": stats.total,
         "pending": stats.pending,
@@ -310,13 +322,15 @@ fn card(reel: Reel) -> Card {
 /// paged: `more` then means the words should be narrowed.
 async fn reels(
     State(app): State<Arc<App>>,
+    Extension(viewer): Extension<Viewer>,
     ask: Result<Query<Ask>, QueryRejection>,
 ) -> ApiResult<Json<Value>> {
     let Query(ask) = ask?;
     let category = ask.category()?;
     let offset = ask.offset.unwrap_or(0).min(MAX_OFFSET);
     let text = truncate(ask.q.as_deref().unwrap_or_default().trim(), MAX_QUERY_BYTES).to_string();
-    let mut found = blocking(&app, move |app| {
+    let db = viewer.library(&app);
+    let mut found = blocking(&app, move |_| {
         // One extra tells whether there are more.
         let limit = PAGE as u32 + 1;
         if !text.is_empty() {
@@ -324,11 +338,11 @@ async fn reels(
                 text: &text,
                 category,
             };
-            return app.db.search(&query, limit);
+            return db.search(&query, limit);
         }
         match category {
-            Some(category) => app.db.category_page(category, limit, offset),
-            None => app.db.recent(limit, offset),
+            Some(category) => db.category_page(category, limit, offset),
+            None => db.recent(limit, offset),
         }
     })
     .await?;
@@ -340,11 +354,13 @@ async fn reels(
 
 async fn places(
     State(app): State<Arc<App>>,
+    Extension(viewer): Extension<Viewer>,
     ask: Result<Query<Ask>, QueryRejection>,
 ) -> ApiResult<Json<Value>> {
     let Query(ask) = ask?;
     let category = ask.category()?;
-    let found = blocking(&app, move |app| app.db.map_places(category)).await?;
+    let db = viewer.library(&app);
+    let found = blocking(&app, move |_| db.map_places(category)).await?;
     let pins: Vec<Value> = found
         .into_iter()
         .take(MAX_PINS)
@@ -368,8 +384,18 @@ struct Move {
     category: String,
 }
 
+async fn remove(
+    State(app): State<Arc<App>>,
+    Extension(viewer): Extension<Viewer>,
+    id: Id,
+) -> ApiResult<StatusCode> {
+    let db = viewer.library(&app);
+    api::delete(app, db, id).await
+}
+
 async fn recategorize(
     State(app): State<Arc<App>>,
+    Extension(viewer): Extension<Viewer>,
     id: Id,
     body: Result<Json<Move>, JsonRejection>,
 ) -> ApiResult<StatusCode> {
@@ -377,16 +403,22 @@ async fn recategorize(
     let Json(body) = body?;
     let category =
         Category::parse(&body.category).ok_or(ApiError::BadRequest("unknown category"))?;
-    if !blocking(&app, move |app| app.db.set_category(id, category)).await? {
+    let db = viewer.library(&app);
+    if !blocking(&app, move |_| db.set_category(id, category)).await? {
         return Err(ApiError::NotFound);
     }
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn thumb(State(app): State<Arc<App>>, id: Id) -> ApiResult<Response> {
+async fn thumb(
+    State(app): State<Arc<App>>,
+    Extension(viewer): Extension<Viewer>,
+    id: Id,
+) -> ApiResult<Response> {
     let Path(id) = id?;
+    let db = viewer.library(&app);
     let found = blocking(&app, move |app| {
-        let Some(recorded) = app.db.get_reel(id)?.and_then(|r| r.thumbnail_path) else {
+        let Some(recorded) = db.get_reel(id)?.and_then(|r| r.thumbnail_path) else {
             return Ok(None);
         };
         let Some(path) = files::resolve(&app.config.data_dir, &recorded) else {

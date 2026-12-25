@@ -6,7 +6,7 @@
 use std::{path::Path, time::Duration};
 
 use crate::{
-    db::InsertOutcome,
+    db::{Db, InsertOutcome},
     instagram::{InboundEvent, only_senders, parse_events},
     media,
     search::SearchQuery,
@@ -362,7 +362,8 @@ fn save_links(
 }
 
 fn run_command(app: &App, sender: &str, command: Command) -> anyhow::Result<Vec<Outgoing>> {
-    let db = &app.db;
+    // Everything a person asks for is answered from their own library.
+    let db = &app.db.library(sender);
     let no_reel = |id: i64| format!("No reel #{id}.");
     let reply = match command {
         Command::Help => replies::HELP.to_string(),
@@ -393,17 +394,17 @@ fn run_command(app: &App, sender: &str, command: Command) -> anyhow::Result<Vec<
                 replies::list(&format!("{}:", category.as_str()), &reels)
             }
         }
-        Command::Places(None) => replies::places(&reels_with_places(app)?),
+        Command::Places(None) => replies::places(&reels_with_places(db)?),
         Command::Places(Some(city)) => {
             let reels = db.by_place(&city, replies::MAX_RESULTS as u32 + 1)?;
             if reels.is_empty() {
                 // "places waterfall" is more likely a search than a town.
-                search(app, &format!("places {city}"))?
+                search(db, &format!("places {city}"))?
             } else {
                 replies::list(&format!("In {}:", reply_line(&city, 60)), &reels)
             }
         }
-        Command::Search(query) => search(app, &query)?,
+        Command::Search(query) => search(db, &query)?,
         Command::Info(id) => db
             .get_reel(id)?
             .map_or_else(|| no_reel(id), |r| replies::info(&r, now())),
@@ -442,10 +443,10 @@ fn run_command(app: &App, sender: &str, command: Command) -> anyhow::Result<Vec<
     Ok(vec![text_to(sender, reply)])
 }
 
-fn reels_with_places(app: &App) -> anyhow::Result<Vec<Reel>> {
+fn reels_with_places(db: &Db) -> anyhow::Result<Vec<Reel>> {
     let mut found = Vec::new();
     for page in 0..25 {
-        let reels = app.db.recent(PAGE, page * PAGE)?;
+        let reels = db.recent(PAGE, page * PAGE)?;
         let count = reels.len();
         found.extend(reels.into_iter().filter(|r| !r.places.is_empty()));
         if count < PAGE as usize || found.len() >= 50 {
@@ -455,9 +456,9 @@ fn reels_with_places(app: &App) -> anyhow::Result<Vec<Reel>> {
     Ok(found)
 }
 
-fn search(app: &App, query: &str) -> anyhow::Result<String> {
+fn search(db: &Db, query: &str) -> anyhow::Result<String> {
     let query = truncate(query, commands::MAX_QUERY_BYTES);
-    let reels = app.db.search(
+    let reels = db.search(
         &SearchQuery {
             text: query,
             category: None,

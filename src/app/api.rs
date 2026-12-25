@@ -17,6 +17,7 @@ use serde::Deserialize;
 use serde_json::json;
 
 use crate::{
+    db::Db,
     search::SearchQuery,
     types::{Category, Reel, truncate},
 };
@@ -211,10 +212,16 @@ async fn recategorize(
     .ok_or(ApiError::NotFound)
 }
 
-pub(super) async fn remove(State(app): State<Arc<App>>, id: Id) -> ApiResult<StatusCode> {
+async fn remove(State(app): State<Arc<App>>, id: Id) -> ApiResult<StatusCode> {
+    let db = app.db.clone();
+    delete(app, db, id).await
+}
+
+/// Deletes a reel that `db` can see, with its files.
+pub(super) async fn delete(app: Arc<App>, db: Db, id: Id) -> ApiResult<StatusCode> {
     let Path(id) = id?;
     let found = blocking(&app, move |app| {
-        let deleted = app.db.delete_reel(id)?;
+        let deleted = db.delete_reel(id)?;
         files::remove_deleted(&app.config.data_dir, &deleted);
         Ok(deleted.count > 0)
     })

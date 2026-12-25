@@ -2021,6 +2021,79 @@ async fn the_web_library_opens_only_with_a_link_from_the_chat() {
 }
 
 #[tokio::test]
+async fn each_sender_has_a_library_of_their_own() {
+    const OTHER: &str = "222";
+    let h = harness_with(
+        |pairs| {
+            pairs.retain(|(name, _)| *name != "ALLOWED_SENDER_IDS");
+            pairs.push(("ALLOWED_SENDER_IDS", format!("{OWNER},{OTHER}")));
+        },
+        |e| e,
+    );
+    let caption = "momos 📍 Indiranagar, Bengaluru";
+    h.deliver(OWNER, reel("m1", "1", caption)).await;
+    // The very same reel: it is new to this person, not a duplicate.
+    let said = h.deliver(OTHER, reel("o1", "1", caption)).await;
+    assert_eq!(said, ["Saved #2, processing."]);
+    h.work().await;
+
+    let ask = async |mid: &str, text: &str| {
+        h.deliver(OTHER, json!({ "mid": mid, "text": text }))
+            .await
+            .join("\n")
+    };
+    for (mid, text) in [
+        ("a1", "recent"),
+        ("a2", "momos"),
+        ("a3", "food"),
+        ("a4", "places"),
+        ("a5", "places bengaluru"),
+        // Misspelt, so the second, corrected search runs too.
+        ("a6", "momso"),
+    ] {
+        let said = ask(mid, text).await;
+        assert!(
+            said.contains("#2") && !said.contains("#1"),
+            "{text}: {said}"
+        );
+    }
+    assert!(ask("b1", "stats").await.starts_with("1 "));
+    for (mid, text) in [("c1", "info 1"), ("c2", "send 1"), ("c3", "delete 1")] {
+        assert_eq!(ask(mid, text).await, "No reel #1.", "{text}");
+    }
+    assert_eq!(ask("c4", "recat 1 travel").await, "No reel #1.");
+
+    let token = h
+        .app
+        .sessions
+        .as_ref()
+        .unwrap()
+        .issue(OTHER, now())
+        .unwrap();
+    let token = Some(token.as_str());
+    let list = h.api("GET", "/app/api/reels", token, None).await;
+    assert_eq!(list.json()["reels"].as_array().unwrap().len(), 1);
+    assert_eq!(list.json()["reels"][0]["id"], 2);
+    let me = h.api("GET", "/app/api/me", token, None).await;
+    assert_eq!(me.json()["total"], 1);
+    let travel = Some(json!({ "category": "travel" }));
+    for (method, uri, body) in [
+        ("GET", "/app/api/reels/1/thumb", None),
+        ("PATCH", "/app/api/reels/1", travel),
+        ("DELETE", "/app/api/reels/1", None),
+    ] {
+        let answer = h.api(method, uri, token, body).await;
+        assert_eq!(answer.status, StatusCode::NOT_FOUND, "{method} {uri}");
+    }
+
+    // Taking back one's own message leaves the other library alone.
+    h.deliver(OTHER, json!({ "mid": "o1", "is_deleted": true }))
+        .await;
+    assert_eq!(h.total(), 1);
+    assert_eq!(h.get(1).category.as_str(), "food");
+}
+
+#[tokio::test]
 async fn anyone_can_join_the_waitlist_once() {
     let h = harness();
     let join = |contact: &str| Some(serde_json::json!({ "contact": contact }));
