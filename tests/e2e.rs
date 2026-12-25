@@ -2051,7 +2051,10 @@ async fn pages_are_public_and_run_only_their_own_scripts() {
         ("/assets/field.js", "text/javascript"),
         ("/assets/landing.js", "text/javascript"),
         ("/assets/app.js", "text/javascript"),
-        ("/assets/pin.svg", "image/svg+xml"),
+        ("/assets/mark.svg", "image/svg+xml"),
+        ("/assets/mark-white.svg", "image/svg+xml"),
+        ("/assets/icon-32.png", "image/png"),
+        ("/assets/apple-touch-icon.png", "image/png"),
     ] {
         let page = h.api("GET", uri, None, None).await;
         assert_eq!(page.status, StatusCode::OK, "{uri}");

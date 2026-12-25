@@ -47,28 +47,57 @@ frame-ancestors 'none'";
 const HTML: &str = "text/html; charset=utf-8";
 const CSS: &str = "text/css; charset=utf-8";
 const JS: &str = "text/javascript; charset=utf-8";
+const SVG: &str = "image/svg+xml";
+const PNG: &str = "image/png";
 
-const ASSETS: [(&str, &str, &str); 13] = [
-    ("/", HTML, include_str!("../../web/index.html")),
-    ("/app", HTML, include_str!("../../web/app.html")),
-    ("/join", HTML, include_str!("../../web/join.html")),
-    ("/assets/join.js", JS, include_str!("../../web/join.js")),
-    ("/assets/base.css", CSS, include_str!("../../web/base.css")),
-    ("/assets/site.css", CSS, include_str!("../../web/site.css")),
-    ("/assets/app.css", CSS, include_str!("../../web/app.css")),
-    ("/assets/map.js", JS, include_str!("../../web/map.js")),
-    ("/assets/scenes.js", JS, include_str!("../../web/scenes.js")),
-    ("/assets/field.js", JS, include_str!("../../web/field.js")),
+const ASSETS: [(&str, &str, &[u8]); 16] = [
+    ("/", HTML, include_bytes!("../../web/index.html")),
+    ("/app", HTML, include_bytes!("../../web/app.html")),
+    ("/join", HTML, include_bytes!("../../web/join.html")),
+    ("/assets/join.js", JS, include_bytes!("../../web/join.js")),
+    (
+        "/assets/base.css",
+        CSS,
+        include_bytes!("../../web/base.css"),
+    ),
+    (
+        "/assets/site.css",
+        CSS,
+        include_bytes!("../../web/site.css"),
+    ),
+    ("/assets/app.css", CSS, include_bytes!("../../web/app.css")),
+    ("/assets/map.js", JS, include_bytes!("../../web/map.js")),
+    (
+        "/assets/scenes.js",
+        JS,
+        include_bytes!("../../web/scenes.js"),
+    ),
+    ("/assets/field.js", JS, include_bytes!("../../web/field.js")),
     (
         "/assets/landing.js",
         JS,
-        include_str!("../../web/landing.js"),
+        include_bytes!("../../web/landing.js"),
     ),
-    ("/assets/app.js", JS, include_str!("../../web/app.js")),
+    ("/assets/app.js", JS, include_bytes!("../../web/app.js")),
     (
-        "/assets/pin.svg",
-        "image/svg+xml",
-        include_str!("../../web/pin.svg"),
+        "/assets/mark.svg",
+        SVG,
+        include_bytes!("../../web/mark.svg"),
+    ),
+    (
+        "/assets/mark-white.svg",
+        SVG,
+        include_bytes!("../../web/mark-white.svg"),
+    ),
+    (
+        "/assets/icon-32.png",
+        PNG,
+        include_bytes!("../../web/icon-32.png"),
+    ),
+    (
+        "/assets/apple-touch-icon.png",
+        PNG,
+        include_bytes!("../../web/apple-touch-icon.png"),
     ),
 ];
 
