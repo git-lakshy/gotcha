@@ -1,4 +1,4 @@
-/* The waitlist: a reel gets buried, and an elephant fetches it back, round and round.
+/* The waitlist: a reel gets buried and a boomerang brings it back, round and round.
    The form works whether or not the picture does. */
 (() => {
   const form = document.querySelector('.signup'), input = form.querySelector('input');
@@ -29,8 +29,8 @@
   const style = getComputedStyle(document.documentElement);
   // Two pictures: the saved reel, then the fetch. Seconds each stays after forming.
   const HOLD = [2.6, 8.0], MORPH = 1.5;
-  // Seconds into the fetch: the shuffle ends, the trunk arrives, the reel is back.
-  const FOUND = 4.1, REACHED = 5.6, BACK = 7.2, END = MORPH + HOLD[1];
+  // Seconds into the fetch: the shuffle ends, the throw arrives, the reel is back.
+  const FOUND = 4.1, REACHED = 5.4, BACK = 7.3, END = MORPH + HOLD[1];
 
   let field = null, stage, W = 0, H = 0, N = 0, dpr = 1;
   let step = 0, before = 0, since = 0, time = 2, last = 0, running = false, plan;
@@ -53,25 +53,20 @@
     return reel({ x: stage.x + (stage.w - w) / 2, y: stage.y + (stage.h - h) / 2, w, h }, N);
   }
 
-  /** The elephant below, the wall of reels above, one of them the lost one. */
+  /** The boomerang below, the wall of reels above, one of them the lost one. */
   function fetching() {
-    const r = Math.min(stage.w * 0.15, stage.h * 0.13);
-    const head = { x: stage.x + stage.w * 0.3, y: stage.y + stage.h * 0.68 };
+    const r = Math.min(stage.w * 0.21, stage.h * 0.19);
+    const hand = { x: stage.x + stage.w * 0.26, y: stage.y + stage.h * 0.74 };
     const cols = 9, rows = 4, lost = { col: 6, row: 1 };
-    const box = { x: stage.x, y: stage.y, w: stage.w, h: head.y - r * 1.4 - stage.y };
+    const box = { x: stage.x, y: stage.y, w: stage.w, h: stage.h * 0.5 };
     const cell = { x: box.x + (lost.col + 0.5) * box.w / cols, y: box.y + (lost.row + 0.5) * box.h / rows };
-    const w = Math.min(stage.w * 0.34, stage.h * 0.52 * 0.56), h = w / 0.56;
-    const home = { x: stage.x + stage.w * 0.76, y: stage.y + stage.h * 0.84 - h / 2 };
+    const w = Math.min(stage.w * 0.34, stage.h * 0.56 * 0.56), h = w / 0.56;
+    const home = { x: stage.x + stage.w * 0.73, y: stage.y + stage.h - h / 2 - 4 };
     const small = Math.min(box.h / rows * 0.84, box.w / cols * 0.66 / 0.56) / h;
-    plan = {
-      r, w, h, cell, home, small,
-      base: { x: head.x, y: head.y + r * 0.5 },
-      rest: { x: head.x + r * 1.15, y: head.y + r * 1.5 },
-      wall: [box.x, box.w, cols, lost.row * cols + lost.col],
-    };
+    plan = { cell, hand, home, small, wall: [box.x, box.w, cols, lost.row * cols + lost.col] };
     const share = (part) => Math.round(N * part);
     const card = S.held(reel({ x: home.x - w / 2, y: home.y - h / 2, w, h }, share(0.36)), home.x, home.y);
-    const parts = card.concat(S.elephant(head.x, head.y, r, share(0.27), around()), S.trunk(share(0.11), r * 0.27, r * 0.24), S.wall(share(0.24), box, cols, rows));
+    const parts = card.concat(S.stipple(S.boomerang(hand.x, hand.y, r), share(0.2), around()), S.wall(share(0.26), box, cols, rows));
     return parts.concat(S.dust(N - parts.length, around()));
   }
 
@@ -82,25 +77,27 @@
   const ease = (from, to) => (t) => { const k = Math.min(1, Math.max(0, (t - from) / (to - from))); return k * k * (3 - 2 * k); };
   const lerp = (a, b, k) => ({ x: a.x + (b.x - a.x) * k, y: a.y + (b.y - a.y) * k });
 
+  /** A bend from a to b, pulled towards `via`. */
+  const bend = (a, via, b, k) => lerp(lerp(a, via, k), lerp(via, b, k), k);
+
   /** Where everything in the fetch is, `t` seconds in. */
   function fetchAt(t) {
-    const { r, h, cell, home, small, base, rest, wall } = plan;
+    const { cell, hand, home, small, wall } = plan;
     const settle = 1 - Math.min(1, Math.max(0, (t - 0.4) / (FOUND - 0.7)));
-    const found = ease(FOUND - 0.3, FOUND + 0.1)(t), reach = ease(FOUND + 0.3, REACHED)(t), bring = ease(REACHED + 0.1, BACK)(t);
-    const size = small + (1 - small) * bring;
-    const card = lerp(cell, home, bring);
-    card.y -= Math.sin(bring * Math.PI) * r * 0.6;
-    // The tip holds the reel from underneath.
-    const grip = { x: card.x - plan.w * size * 0.12, y: card.y + h * size * 0.5 };
-    const tip = lerp(rest, grip, reach);
-    tip.x += Math.sin(time * 1.4) * 2.5; tip.y += Math.cos(time * 1.1) * 2;
+    const found = ease(FOUND - 0.3, FOUND + 0.1)(t), out = ease(FOUND + 0.1, REACHED)(t), back = ease(REACHED, BACK)(t);
+    // Out round one side and home round the other, so the throw makes a loop.
+    const boom = back > 0
+      ? bend(cell, { x: stage.x + stage.w * 0.6, y: stage.y + stage.h * 0.82 }, hand, back)
+      : bend(hand, { x: stage.x, y: stage.y + stage.h * 0.18 }, cell, out);
+    // On the way home it carries the reel, which ends up beside it.
+    const card = back > 0 ? { x: boom.x + (home.x - hand.x) * back, y: boom.y + (home.y - hand.y) * back } : cell;
+    const far = back > 0 ? 1 - back : out;
     return {
-      trunk: [base.x, base.y, tip.x, tip.y],
-      curl: r * (1.5 - 0.7 * bring), // it tightens under the weight
-      held: [card.x, card.y + (tip.y - grip.y) * reach, size],
+      boom: [boom.x, boom.y + Math.sin(time * 1.4) * 2, 1 - 0.45 * far, (out + back) * 4 * Math.PI + Math.sin(time * 1.1) * 0.06],
+      held: [card.x, card.y, small + (1 - small) * back],
       wall,
       // Whole cells at rest, so the shuffle lands square.
-      show: [14 * settle * settle, t < FOUND - 0.3 ? 0.16 : 0, found, bring],
+      show: [14 * settle * settle, t < FOUND - 0.3 ? 0.16 : 0, found, back],
     };
   }
 
