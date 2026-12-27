@@ -4,7 +4,7 @@
   const form = document.querySelector('.signup'), input = form.querySelector('input');
   const status = document.querySelector('[role="status"]');
   const SAID = {
-    400: 'That is not an email or an Instagram handle.',
+    400: 'Enter an email address.',
     429: 'Too many people at once. Try again in a minute.',
   };
 
@@ -43,7 +43,7 @@
   const inside = (f) => ({ x: f.x - 24, y: f.y - 24, w: f.w + 48, h: f.h + 48 });
 
   // The places the story page leaves out, one per round.
-  const LOST = ['cocoa', 'waterfall'];
+  const LOST = ['waterfall', 'cocoa'];
 
   /** A reel of a place filling the box, in `count` dots. */
   function reel(f, count, name) {

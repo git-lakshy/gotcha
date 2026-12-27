@@ -10,7 +10,7 @@ precision highp float;
 precision highp int;
 uniform highp sampler2D u_a, u_b;
 uniform int u_count, u_from, u_to;
-uniform float u_mix, u_time, u_dpr, u_pile, u_alive;
+uniform float u_mix, u_time, u_dpr, u_pile, u_alive, u_snap;
 uniform vec2 u_view;
 uniform vec4 u_stage;
 uniform vec3 u_pointer;
@@ -128,7 +128,11 @@ void main() {
   Dot d;
   if (u_mix <= 0.0) d = state(u_from, seed);
   else if (u_mix >= 1.0) d = state(u_to, seed);
-  else {
+  else if (u_snap > 0.5) { // a phone: move together and thin out on the way, so two pictures never overlap
+    Dot a = state(u_from, seed), b = state(u_to, seed);
+    float k = smoothstep(0.0, 1.0, clamp(u_mix * 1.15 - seed * 0.15, 0.0, 1.0));
+    d = Dot(mix(a.p, b.p, k), mix(a.c, b.c, step(0.5, k)), mix(a.a, b.a, k) * (1.0 - 0.9 * sin(3.14159265 * k)), mix(a.s, b.s, k));
+  } else {
     Dot a = state(u_from, seed), b = state(u_to, seed);
     // Dots leave a few at a time, the ones bound for the top first, like pouring.
     float delay = seed * 0.55 + 0.28 * clamp((b.p.y - u_stage.y) / u_stage.w, 0.0, 1.0);
@@ -188,7 +192,7 @@ void main() {
       return null;
     }
     gl.useProgram(program);
-    uniforms = Object.fromEntries(['a', 'b', 'count', 'from', 'to', 'mix', 'time', 'dpr', 'pile', 'view', 'stage', 'pointer', 'colors', 'throw', 'held', 'wall', 'show']
+    uniforms = Object.fromEntries(['a', 'b', 'count', 'from', 'to', 'mix', 'time', 'dpr', 'pile', 'view', 'stage', 'pointer', 'colors', 'throw', 'held', 'wall', 'show', 'snap']
       .map((name) => [name, gl.getUniformLocation(program, `u_${name}`)]));
     const rows = count / WIDE;
     textures = [0, 1].map((unit) => {
@@ -223,7 +227,8 @@ void main() {
         gl.uniform2f(uniforms.view, width, height);
         gl.uniform1f(uniforms.dpr, dpr);
       },
-      draw({ from, to, mix, time, pile, stage, pointer, fetch }) {
+      draw({ from, to, mix, time, pile, stage, pointer, fetch, snap }) {
+        gl.uniform1f(uniforms.snap, snap ? 1 : 0);
         gl.uniform1i(uniforms.from, from);
         gl.uniform1i(uniforms.to, to);
         gl.uniform1f(uniforms.mix, mix);

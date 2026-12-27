@@ -152,30 +152,66 @@
     return { dots, tags: name(pins, others) };
   }
 
-  /** The footer: every kept reel stood on a shelf. Drawn once, never moves. */
+  // The footer's little pictures, drawn in a 100 by 178 card: one for each sort of thing people keep.
+  const line = (g, ...p) => { g.beginPath(); g.moveTo(p[0], p[1]); for (let i = 2; i < p.length; i += 2) g.lineTo(p[i], p[i + 1]); g.stroke(); };
+  const disc = (g, x, y, r, fill = true) => { g.beginPath(); g.arc(x, y, r, 0, 7); g[fill ? 'fill' : 'stroke'](); };
+  const MINIS = [
+    (g) => { g.beginPath(); g.moveTo(20, 92); g.arc(50, 92, 30, Math.PI, 0, true); g.fill(); line(g, 40, 70, 46, 56, 40, 42); line(g, 58, 70, 64, 56, 58, 42); line(g, 56, 90, 86, 50); }, // noodles
+    (g) => { g.fillRect(28, 80, 36, 42); disc(g, 66, 96, 12, false); line(g, 38, 68, 44, 56, 38, 46); line(g, 52, 68, 58, 56, 52, 46); line(g, 20, 130, 76, 130); }, // coffee
+    (g) => { disc(g, 28, 108, 18, false); disc(g, 74, 108, 18, false); line(g, 28, 108, 44, 80, 66, 80, 74, 108, 50, 108, 44, 80); line(g, 66, 80, 60, 68, 70, 66); }, // bicycle
+    (g) => { g.fillRect(22, 112, 58, 14); g.strokeRect(28, 94, 52, 14); g.fillRect(20, 76, 50, 14); line(g, 34, 66, 66, 56); }, // books
+    (g) => { g.beginPath(); g.moveTo(4, 130); g.lineTo(38, 68); g.lineTo(56, 100); g.lineTo(70, 82); g.lineTo(96, 130); g.fill(); disc(g, 70, 48, 11); }, // hills
+    (g) => { line(g, 50, 134, 50, 70); for (const [x, y] of [[34, 86], [66, 74], [38, 58], [62, 100], [50, 48]]) disc(g, x, y, 13); g.fillRect(34, 128, 32, 12); }, // plant
+    (g) => { g.fillRect(12, 80, 14, 40); g.fillRect(74, 80, 14, 40); g.fillRect(28, 90, 8, 20); g.fillRect(64, 90, 8, 20); line(g, 34, 100, 66, 100); }, // weights
+    (g) => { g.strokeRect(20, 70, 60, 50); disc(g, 50, 95, 15, false); disc(g, 50, 95, 6); g.fillRect(28, 62, 18, 8); disc(g, 72, 78, 3); }, // camera
+    (g) => { disc(g, 34, 118, 12); disc(g, 70, 108, 12); line(g, 45, 118, 45, 62, 81, 52, 81, 108); line(g, 45, 76, 81, 66); }, // music
+    (g) => { line(g, 32, 82, 36, 58, 46, 70, 54, 70, 64, 58, 68, 82); disc(g, 50, 90, 20); disc(g, 50, 124, 16); line(g, 64, 130, 84, 118, 80, 100); }, // a cat
+    (g) => { g.beginPath(); g.arc(50, 96, 34, Math.PI, 0); g.fill(); line(g, 50, 96, 50, 134); line(g, 50, 134, 40, 130); for (const x of [26, 50, 74]) line(g, x, 42, x - 5, 54); }, // rain
+    (g) => { g.strokeRect(16, 64, 68, 66); line(g, 16, 82, 84, 82); line(g, 32, 56, 32, 70); line(g, 68, 56, 68, 70); for (let i = 0; i < 6; i++) disc(g, 30 + (i % 3) * 20, 96 + Math.floor(i / 3) * 18, 4.5); }, // plans
+  ];
+  const ART = [
+    ...SHOWN.map((n) => () => S.PLACES[n]()),
+    ...MINIS.map((draw) => () => [{ color: S.BLUE, draw: (g) => { g.lineWidth = 5; draw(g); } }]),
+  ];
+  const shuffle = (list) => { const a = [...list]; for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
+  // Dealt once a visit: every picture comes up before any repeats.
+  const dealt = [];
+  while (dealt.length < reels.length) dealt.push(...shuffle(ART.map((_, i) => i)));
+
+  /** The footer: two shelves of kept reels, sliding opposite ways. */
   function shelf() {
-    const el = document.querySelector('.shelf'), wide = el.clientWidth;
-    const cols = wide < 600 ? 7 : 12, gap = wide < 600 ? 8 : 18;
-    const w = (wide - gap * (cols - 1)) / cols, h = w * 16 / 9, row = h + gap * 1.8;
-    const tall = Math.ceil(reels.length / cols) * row, scale = Math.min(devicePixelRatio || 1, 2);
-    el.width = wide * scale; el.height = tall * scale; el.style.height = `${tall}px`;
-    const g = el.getContext('2d');
-    g.scale(scale, scale);
-    const paper = token('--color-accent-ink');
-    const inks = { [S.BLUE]: token('--color-accent'), [S.INK]: token('--color-ink') };
+    const wide = innerWidth, w = wide < 600 ? 72 : 108, h = w * 16 / 9, gap = wide < 600 ? 10 : 18;
+    const scale = Math.min(devicePixelRatio || 1, 1.5);
+    const paper = token('--color-accent-ink'), pale = token('--color-paper-2'), blue = token('--color-accent'), deep = token('--color-accent-deep');
     S.reseed(43);
-    const art = SHOWN.map((n) => S.stipple(S.place(S.PLACES[n](), w * 0.08, h * 0.2, (w * 0.84) / 100), Math.round(w * w * 0.45), { x: 0, y: 0, w, h }));
-    reels.forEach((r, i) => {
-      const x = (i % cols) * (w + gap), y = Math.floor(i / cols) * row;
-      g.fillStyle = paper; g.beginPath(); g.roundRect(x, y, w, h, w * 0.12); g.fill();
-      for (const [dx, dy, color, alpha] of art[i % art.length]) {
-        g.globalAlpha = alpha; g.fillStyle = inks[color] || inks[S.BLUE];
-        g.fillRect(x + dx - 0.6, y + dy - 0.6, 1.2, 1.2);
+    const art = ART.map((layers, n) => S.stipple(
+      S.place(layers(), w * 0.06, n < SHOWN.length ? h * 0.18 : 0, (w * 0.88) / 100),
+      Math.round(w * w * 0.28), { x: 0, y: 0, w, h }));
+    const half = Math.ceil(reels.length / 2);
+    document.querySelectorAll('.shelf canvas').forEach((el, row) => {
+      const set = reels.map((r, i) => ({ r, i })).slice(row * half, (row + 1) * half);
+      const run = set.length * (w + gap), times = Math.ceil(wide / run);
+      const width = run * times * 2;
+      el.width = width * scale; el.height = h * scale;
+      el.style.width = `${width}px`; el.style.height = `${h}px`;
+      el.style.animationDuration = `${(run * times) / 22}s`;
+      const g = el.getContext('2d');
+      g.scale(scale, scale);
+      for (let c = 0; c < set.length * times * 2; c++) {
+        const { r, i } = set[c % set.length], x = c * (w + gap), tone = (i * 7 + row) % 5;
+        g.globalAlpha = 1;
+        g.fillStyle = tone === 0 ? deep : tone === 1 ? pale : paper;
+        g.beginPath(); g.roundRect(x, 0, w, h, w * 0.12); g.fill();
+        for (const [dx, dy, color, alpha] of art[dealt[i]]) {
+          g.globalAlpha = alpha;
+          g.fillStyle = tone === 0 ? paper : color === S.INK ? token('--color-ink') : blue;
+          g.fillRect(x + dx - 0.7, dy - 0.7, 1.4, 1.4);
+        }
+        g.globalAlpha = 1;
+        g.fillStyle = tone === 0 ? paper : blue;
+        g.fillRect(x + w * 0.1, h * 0.87, w * 0.55, 3); g.fillRect(x + w * 0.1, h * 0.92, w * 0.38, 3);
+        if (r.place) { g.fillStyle = token('--color-pin'); disc(g, x + w * 0.82, h * 0.09, w * 0.07); }
       }
-      g.globalAlpha = 1;
-      if (r.place) { g.fillStyle = token('--color-pin'); g.beginPath(); g.arc(x + w * 0.8, y + h * 0.11, w * 0.08, 0, 7); g.fill(); }
-      g.fillStyle = paper;
-      if (i % cols === 0) g.fillRect(0, y + h + gap * 0.5, wide, 2); // the shelf
     });
   }
 
@@ -253,15 +289,15 @@
       if (mix >= 1) { ensure(want); from = to; to = want; mix = 0; }
       else if (want === from) { [from, to] = [to, from]; mix = 1 - mix; } // turn back
     }
-    // A shape change takes 1.7s; hurry if the reader has already moved on.
-    mix = calm ? 1 : Math.min(1, mix + (dt / 1.7) * (want !== to ? 3 : 1));
+    // A shape change takes 1.7s, 0.7 on a phone; hurry if the reader has already moved on.
+    mix = calm ? 1 : Math.min(1, mix + (dt / (narrow ? 0.7 : 1.7)) * (want !== to ? 3 : 1));
 
     if (!paused) time = (time + dt) % 3600;
     const ease = 1 - Math.exp(-dt * 9);
     pointer.x += (pointer.tx - pointer.x) * ease;
     pointer.y += (pointer.ty - pointer.y) * ease;
     pointer.strength += ((calm ? 0 : pointer.on) - pointer.strength) * ease;
-    field.draw({ from, to, mix, time, pile: 0, stage, pointer });
+    field.draw({ from, to, mix, time, pile: 0, stage, pointer, snap: narrow });
     label(mix > 0.82 ? to : -1);
 
     // A slow machine gets fewer pixels rather than a stuttering page.
