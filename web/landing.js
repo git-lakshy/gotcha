@@ -152,67 +152,21 @@
     return { dots, tags: name(pins, others) };
   }
 
-  // The footer's little pictures, drawn in a 100 by 178 card: one for each sort of thing people keep.
-  const line = (g, ...p) => { g.beginPath(); g.moveTo(p[0], p[1]); for (let i = 2; i < p.length; i += 2) g.lineTo(p[i], p[i + 1]); g.stroke(); };
-  const disc = (g, x, y, r, fill = true) => { g.beginPath(); g.arc(x, y, r, 0, 7); g[fill ? 'fill' : 'stroke'](); };
-  const MINIS = [
-    (g) => { g.beginPath(); g.moveTo(20, 92); g.arc(50, 92, 30, Math.PI, 0, true); g.fill(); line(g, 40, 70, 46, 56, 40, 42); line(g, 58, 70, 64, 56, 58, 42); line(g, 56, 90, 86, 50); }, // noodles
-    (g) => { g.fillRect(28, 80, 36, 42); disc(g, 66, 96, 12, false); line(g, 38, 68, 44, 56, 38, 46); line(g, 52, 68, 58, 56, 52, 46); line(g, 20, 130, 76, 130); }, // coffee
-    (g) => { disc(g, 28, 108, 18, false); disc(g, 74, 108, 18, false); line(g, 28, 108, 44, 80, 66, 80, 74, 108, 50, 108, 44, 80); line(g, 66, 80, 60, 68, 70, 66); }, // bicycle
-    (g) => { g.fillRect(22, 112, 58, 14); g.strokeRect(28, 94, 52, 14); g.fillRect(20, 76, 50, 14); line(g, 34, 66, 66, 56); }, // books
-    (g) => { g.beginPath(); g.moveTo(4, 130); g.lineTo(38, 68); g.lineTo(56, 100); g.lineTo(70, 82); g.lineTo(96, 130); g.fill(); disc(g, 70, 48, 11); }, // hills
-    (g) => { line(g, 50, 134, 50, 70); for (const [x, y] of [[34, 86], [66, 74], [38, 58], [62, 100], [50, 48]]) disc(g, x, y, 13); g.fillRect(34, 128, 32, 12); }, // plant
-    (g) => { g.fillRect(12, 80, 14, 40); g.fillRect(74, 80, 14, 40); g.fillRect(28, 90, 8, 20); g.fillRect(64, 90, 8, 20); line(g, 34, 100, 66, 100); }, // weights
-    (g) => { g.strokeRect(20, 70, 60, 50); disc(g, 50, 95, 15, false); disc(g, 50, 95, 6); g.fillRect(28, 62, 18, 8); disc(g, 72, 78, 3); }, // camera
-    (g) => { disc(g, 34, 118, 12); disc(g, 70, 108, 12); line(g, 45, 118, 45, 62, 81, 52, 81, 108); line(g, 45, 76, 81, 66); }, // music
-    (g) => { line(g, 32, 82, 36, 58, 46, 70, 54, 70, 64, 58, 68, 82); disc(g, 50, 90, 20); disc(g, 50, 124, 16); line(g, 64, 130, 84, 118, 80, 100); }, // a cat
-    (g) => { g.beginPath(); g.arc(50, 96, 34, Math.PI, 0); g.fill(); line(g, 50, 96, 50, 134); line(g, 50, 134, 40, 130); for (const x of [26, 50, 74]) line(g, x, 42, x - 5, 54); }, // rain
-    (g) => { g.strokeRect(16, 64, 68, 66); line(g, 16, 82, 84, 82); line(g, 32, 56, 32, 70); line(g, 68, 56, 68, 70); for (let i = 0; i < 6; i++) disc(g, 30 + (i % 3) * 20, 96 + Math.floor(i / 3) * 18, 4.5); }, // plans
-  ];
-  const ART = [
-    ...SHOWN.map((n) => () => S.PLACES[n]()),
-    ...MINIS.map((draw) => () => [{ color: S.BLUE, draw: (g) => { g.lineWidth = 5; draw(g); } }]),
-  ];
-  const shuffle = (list) => { const a = [...list]; for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
-  // Dealt once a visit: every picture comes up before any repeats.
-  const dealt = [];
-  while (dealt.length < reels.length) dealt.push(...shuffle(ART.map((_, i) => i)));
-
-  /** The footer: two shelves of kept reels, sliding opposite ways. */
-  function shelf() {
-    const wide = innerWidth, w = wide < 600 ? 72 : 108, h = w * 16 / 9, gap = wide < 600 ? 10 : 18;
-    const scale = Math.min(devicePixelRatio || 1, 1.5);
-    const paper = token('--color-accent-ink'), pale = token('--color-paper-2'), blue = token('--color-accent'), deep = token('--color-accent-deep');
-    S.reseed(43);
-    const art = ART.map((layers, n) => S.stipple(
-      S.place(layers(), w * 0.06, n < SHOWN.length ? h * 0.18 : 0, (w * 0.88) / 100),
-      Math.round(w * w * 0.28), { x: 0, y: 0, w, h }));
-    const half = Math.ceil(reels.length / 2);
-    document.querySelectorAll('.shelf canvas').forEach((el, row) => {
-      const set = reels.map((r, i) => ({ r, i })).slice(row * half, (row + 1) * half);
-      const run = set.length * (w + gap), times = Math.ceil(wide / run);
-      const width = run * times * 2;
-      el.width = width * scale; el.height = h * scale;
-      el.style.width = `${width}px`; el.style.height = `${h}px`;
-      el.style.animationDuration = `${(run * times) / 22}s`;
-      const g = el.getContext('2d');
-      g.scale(scale, scale);
-      for (let c = 0; c < set.length * times * 2; c++) {
-        const { r, i } = set[c % set.length], x = c * (w + gap), tone = (i * 7 + row) % 5;
-        g.globalAlpha = 1;
-        g.fillStyle = tone === 0 ? deep : tone === 1 ? pale : paper;
-        g.beginPath(); g.roundRect(x, 0, w, h, w * 0.12); g.fill();
-        for (const [dx, dy, color, alpha] of art[dealt[i]]) {
-          g.globalAlpha = alpha;
-          g.fillStyle = tone === 0 ? paper : color === S.INK ? token('--color-ink') : blue;
-          g.fillRect(x + dx - 0.7, dy - 0.7, 1.4, 1.4);
-        }
-        g.globalAlpha = 1;
-        g.fillStyle = tone === 0 ? paper : blue;
-        g.fillRect(x + w * 0.1, h * 0.87, w * 0.55, 3); g.fillRect(x + w * 0.1, h * 0.92, w * 0.38, 3);
-        if (r.place) { g.fillStyle = token('--color-pin'); disc(g, x + w * 0.82, h * 0.09, w * 0.07); }
-      }
+  /** The footer's count drops into place like a fruit machine, a little later for each digit. */
+  function jackpot() {
+    const box = document.querySelector('.digits');
+    const columns = [...String(reels.length)].map((digit, i) => {
+      const cell = document.createElement('span'), column = document.createElement('span');
+      const turns = 21 + i * 10; // the digit itself on top, so the strip falls down to rest on it
+      for (let n = 0; n < turns; n++) column.append(Object.assign(document.createElement('span'), { textContent: (+digit + n) % 10 }));
+      column.style.transitionDuration = `${1.4 + i * 0.5}s`;
+      cell.append(column);
+      return column;
     });
+    box.replaceChildren(...columns.map((c) => c.parentNode));
+    const roll = (go) => { for (const c of columns) { c.classList.toggle('rolled', go); c.style.transform = go ? 'translateY(0)' : `translateY(-${c.childElementCount - 1}em)`; } };
+    roll(false);
+    new IntersectionObserver(([seen]) => roll(seen.isIntersecting), { threshold: 0.6 }).observe(document.querySelector('.count'));
   }
 
   const BUILD = {
@@ -326,7 +280,6 @@
       ? { x: 18, y: nav + 46, w: W - 36, h: Math.max(150, H - nav - words - 70) }
       : { x: W > 1440 ? W / 2 + 30 : W * 0.5, y: nav + 26, w: Math.min(W * 0.455, 660), h: H - nav - 64 };
     built = []; marks = []; places = {}; showing = -2;
-    shelf();
     measureSections();
     const count = 2048 * (W < 600 ? (small ? 6 : 9) : small ? 10 : 19); // a tablet has room for them all
     if (!field || count !== N) { field?.free(); N = count; field = GotchaField.create(canvas, N, NAMES.length); }
@@ -341,8 +294,9 @@
   }
 
   const links = [...document.querySelectorAll('.bar nav a')];
-  const library = document.querySelector('.library'), hold = document.querySelector('.hold');
-  document.querySelector('.count').textContent = `${reels.length} reels saved and counting`;
+  const library = document.querySelector('.library'), ending = document.querySelector('.ending'), hold = document.querySelector('.hold');
+  document.querySelector('.count').setAttribute('aria-label', `${reels.length} reels saved and counting`);
+  jackpot();
 
   function onScroll() {
     let current = sections[0];
@@ -350,7 +304,8 @@
     const lib = library.getBoundingClientRect();
     covered = lib.top <= 0; // the list and the footer below it are solid
     tags.hidden = covered;
-    for (const l of links) l.setAttribute('aria-current', String(l.hash === `#${current.dataset.nav || ''}`));
+    const here = ending.getBoundingClientRect().top <= innerHeight * 0.55 ? 'how' : current.dataset.nav || '';
+    for (const l of links) l.setAttribute('aria-current', String(l.hash === `#${here}`));
     hold.hidden = lib.top <= innerHeight * 0.55; // nothing moves under the list or the footer
     wake();
   }
