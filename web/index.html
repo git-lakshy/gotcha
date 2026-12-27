@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>gotcha: saw it in a reel, but forgot?</title>
+<title>gotcha: find your reel</title>
 <meta name="description" content="Forward a reel once. Ask for it in your own words, and get the place back with a pin.">
 <link rel="icon" href="assets/icon-32.png" sizes="32x32" type="image/png">
 <link rel="icon" href="assets/icon.svg" type="image/svg+xml">
@@ -22,7 +22,7 @@
 <header class="bar">
   <a class="mark" href="#top" aria-label="gotcha, back to the top"><img src="assets/mark.svg" alt="" width="23" height="41">gotcha</a>
   <nav aria-label="Sections">
-    <a href="#falls">How it works</a>
+    <a href="#momo">How it works</a>
     <a href="#food">Food spots</a>
     <a href="#sunrise">Weekends</a>
   </nav>
@@ -32,32 +32,20 @@
   <section class="scene scene--hero" id="top" data-scene="feed">
     <div class="pin"><div class="copy">
       <h1>Saw it in a reel, but forgot?</h1>
-      <p>Don’t worry, we gotcha.</p>
+      <p>We gotcha. Find your reel now.</p>
       <div><a class="btn" href="join">Join the waitlist</a></div>
     </div></div>
   </section>
-  <section class="scene scene--two" id="falls" data-scene="falls-reel falls" data-nav="falls">
-    <div class="pin"><div class="copy">
-      <h2>The waterfall you scrolled past</h2>
-      <p>Forward the reel to us before the group chat buries it.</p>
-    </div></div>
-  </section>
-  <section class="scene scene--two" id="momo" data-scene="momo-reel momo" data-nav="falls">
+  <section class="scene scene--two" id="momo" data-scene="momo-reel momo" data-nav="momo">
     <div class="pin"><div class="copy">
       <h2>The momos everyone swore by</h2>
       <p>We watch it, read the caption and note the place.</p>
     </div></div>
   </section>
-  <section class="scene scene--two" id="christmas" data-scene="xmas-reel christmas" data-nav="falls">
+  <section class="scene scene--two" id="christmas" data-scene="xmas-reel christmas" data-nav="momo">
     <div class="pin"><div class="copy">
       <h2>The lights on Brigade Road</h2>
       <p>Saved in December. Ask for “Christmas” and it is there.</p>
-    </div></div>
-  </section>
-  <section class="scene scene--two" id="cocoa" data-scene="cocoa-reel cocoa" data-nav="falls">
-    <div class="pin"><div class="copy">
-      <h2>Hot chocolate for a cold night</h2>
-      <p>We note the area too, for the evening you want it.</p>
     </div></div>
   </section>
   <section class="scene scene--two" id="sunrise" data-scene="sun-reel sunrise" data-nav="sunrise">
@@ -72,14 +60,8 @@
       <p>Ask for food spots in Bengaluru and get the five newest you kept.</p>
     </div></div>
   </section>
-  <section class="scene" id="gem" data-scene="gem" data-nav="sunrise">
-    <div class="pin"><div class="copy">
-      <h2>North of town, already pinned</h2>
-      <p>Your quiet hill is on the map, ready when Saturday is.</p>
-    </div></div>
-  </section>
   <section class="library" id="library">
-    <h2>Everything you kept</h2>
+    <h2>We will remember everything you keep</h2>
     <ul class="kept">
       <li data-cat="food" data-month="5" data-place="Indiranagar" data-lat="12.978" data-lon="77.641"><span class="title">Hot chocolate on a cold night</span><span class="meta">Indiranagar, 24 December</span></li>
       <li data-cat="entertainment" data-month="5" data-place="Brigade Road" data-lat="12.973" data-lon="77.607"><span class="title">Christmas lights after dark</span><span class="meta">Brigade Road, 23 December</span></li>
@@ -119,16 +101,13 @@
     </ul>
     <div class="more"><a class="btn btn--quiet" href="join">Save yours now</a></div>
   </section>
-  <section class="pile-track" id="pile" data-scene="pile">
-    <div class="pile">
-      <p class="when">By December 2026</p>
-      <h2 class="count">35 reels kept</h2>
-      <p>None of them scrolled away.</p>
-      <a class="btn" href="join">Ask us</a>
-    </div>
+  <section class="ending" id="pile">
+    <p class="when">By December 2026</p>
+    <h2 class="count">35 reels saved and counting</h2>
+    <canvas class="shelf" aria-hidden="true"></canvas>
+    <a class="btn" href="join">Ask us</a>
   </section>
 </main>
 <button type="button" class="btn btn--quiet hold">Pause</button>
-<div class="tip" hidden></div>
 </body>
 </html>

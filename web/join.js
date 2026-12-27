@@ -12,13 +12,14 @@
     e.preventDefault();
     const button = form.querySelector('button');
     button.disabled = true;
-    let ok = false, code = 0;
+    let ok = false, code = 0, already = false;
     try {
       const answer = await fetch('waitlist', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ contact: input.value }) });
       ok = answer.ok; code = answer.status;
+      if (ok) already = (await answer.json()).already;
     } catch { /* offline: the message below says to try again */ }
     button.disabled = false;
-    status.textContent = ok ? 'You are on the list.' : SAID[code] || 'That did not go through. Try again in a minute.';
+    status.textContent = ok ? (already ? 'You are already on the list.' : 'You are on the list.') : SAID[code] || 'That did not go through. Try again in a minute.';
     if (ok) form.reset();
   });
 
@@ -28,33 +29,37 @@
   const still = matchMedia('(prefers-reduced-motion: reduce)');
   const style = getComputedStyle(document.documentElement);
   // Two pictures: the saved reel, then the fetch. Seconds each stays after forming.
-  const HOLD = [2.6, 8.0], MORPH = 1.5;
+  const HOLD = [2.6, 8.0, 2.6, 8.0], MORPH = 1.5;
   // Seconds into the fetch: the shuffle ends, the throw arrives, the reel is back.
   const FOUND = 4.1, REACHED = 5.4, BACK = 7.3, END = MORPH + HOLD[1];
 
   let field = null, stage, W = 0, H = 0, N = 0, dpr = 1;
   let step = 0, before = 0, since = 0, time = 2, last = 0, running = false, plan;
-  let paused = still.matches;
+  const { soft, small } = GotchaField.device();
+  let paused = still.matches || soft;
 
   const around = () => ({ x: stage.x - 24, y: stage.y - 24, w: stage.w + 48, h: stage.h + 48 });
 
   const inside = (f) => ({ x: f.x - 24, y: f.y - 24, w: f.w + 48, h: f.h + 48 });
 
-  /** A reel of momos filling the box, in `count` dots. */
-  function reel(f, count) {
+  // The places the story page leaves out, one per round.
+  const LOST = ['cocoa', 'waterfall'];
+
+  /** A reel of a place filling the box, in `count` dots. */
+  function reel(f, count, name) {
     const framed = Math.round(count * 0.24);
-    const food = S.place(S.PLACES.momo(), f.x + f.w * 0.045, f.y + f.h * 0.13, (f.w * 0.79) / 100);
+    const food = S.place(S.PLACES[name](), f.x + f.w * 0.045, f.y + f.h * 0.13, (f.w * 0.79) / 100);
     return S.stipple(food, count - framed, inside(f)).concat(S.stipple(S.frame(f), framed, inside(f)));
   }
 
-  function whole() {
+  function whole(name) {
     let h = stage.h * 0.94, w = h * 0.56;
     if (w > stage.w * 0.86) { w = stage.w * 0.86; h = w / 0.56; }
-    return reel({ x: stage.x + (stage.w - w) / 2, y: stage.y + (stage.h - h) / 2, w, h }, N);
+    return reel({ x: stage.x + (stage.w - w) / 2, y: stage.y + (stage.h - h) / 2, w, h }, N, name);
   }
 
   /** The boomerang below, the wall of reels above, one of them the lost one. */
-  function fetching() {
+  function fetching(name) {
     const r = Math.min(stage.w * 0.21, stage.h * 0.19);
     const hand = { x: stage.x + stage.w * 0.26, y: stage.y + stage.h * 0.74 };
     const cols = 9, rows = 4, lost = { col: 6, row: 1 };
@@ -65,13 +70,13 @@
     const small = Math.min(box.h / rows * 0.84, box.w / cols * 0.66 / 0.56) / h;
     plan = { cell, hand, home, small, wall: [box.x, box.w, cols, lost.row * cols + lost.col] };
     const share = (part) => Math.round(N * part);
-    const card = S.held(reel({ x: home.x - w / 2, y: home.y - h / 2, w, h }, share(0.36)), home.x, home.y);
+    const card = S.held(reel({ x: home.x - w / 2, y: home.y - h / 2, w, h }, share(0.36), name), home.x, home.y);
     const parts = card.concat(S.stipple(S.boomerang(hand.x, hand.y, r), share(0.2), around()), S.wall(share(0.26), box, cols, rows));
     return parts.concat(S.dust(N - parts.length, around()));
   }
 
   function build() {
-    [whole(), fetching()].forEach((dots, i) => field.set(i, S.pack(dots)));
+    LOST.flatMap((name) => [whole(name), fetching(name)]).forEach((dots, i) => field.set(i, S.pack(dots)));
   }
 
   const ease = (from, to) => (t) => { const k = Math.min(1, Math.max(0, (t - from) / (to - from))); return k * k * (3 - 2 * k); };
@@ -101,8 +106,8 @@
     };
   }
 
-  const fetched = () => (step === 1 ? since : END);
-  const said = () => (step === 0 ? 0 : since < FOUND ? 1 : 2);
+  const fetched = () => (step % 2 ? since : END);
+  const said = () => (step % 2 === 0 ? 0 : since < FOUND ? 1 : 2);
 
   function mark() {
     steps.forEach((li, i) => (i === said() ? li.setAttribute('aria-current', 'step') : li.removeAttribute('aria-current')));
@@ -142,7 +147,7 @@
 
   function layout() {
     W = innerWidth; H = innerHeight;
-    dpr = Math.min(devicePixelRatio || 1, 1.75);
+    dpr = soft ? 1 : Math.min(devicePixelRatio || 1, innerWidth < 900 ? 1.5 : 1.75);
     const nav = document.querySelector('.bar').offsetHeight;
     stage = W < 900
       // On a phone the picture takes whatever the words leave above them.
@@ -152,7 +157,7 @@
     caption.classList.add('under');
     caption.style.transform = `translate(${stage.x}px, ${stage.y + stage.h + 14}px)`;
     caption.style.width = `${stage.w}px`;
-    const count = 2048 * (W < 600 ? 6 : 10);
+    const count = 2048 * (small ? 4 : W < 600 ? 6 : 10);
     if (!field || count !== N) { field?.free(); N = count; field = GotchaField.create(canvas, N, HOLD.length); }
     if (!field) { hold.hidden = true; return; }
     field.colors(['--color-accent', '--color-ink', '--color-pin', '--color-stem', '--color-accent-ink', '--color-muted'].map(rgb));

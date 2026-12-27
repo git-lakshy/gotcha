@@ -12,9 +12,6 @@ canvas.field { position: fixed; inset: 0; width: 100%; height: 100%; z-index: 0;
 .tag.spot, .tag.area { text-shadow: 0 0 3px var(--color-paper), 0 0 3px var(--color-paper), 0 0 6px var(--color-paper); }
 .tag.caption { font-weight: 600; }
 .tag.caption.quiet { font-weight: 400; color: var(--color-ink-2); }
-.tag.month, .tag.mark-name { color: var(--color-accent-ink); }
-.tag.month { translate: -50% 0; }
-.tag.leader { width: 1px; background: color-mix(in oklab, var(--color-accent-ink) 70%, transparent); }
 /* The canvas sits above plain backgrounds and below anything positioned, so the
    footer's blue is ordinary CSS and the white dots still land on it. */
 
@@ -49,13 +46,12 @@ h2 { font-size: var(--text-section); }
 .more { display: flex; justify-content: center; margin-top: var(--space-xl); }
 @media (scripting: enabled) { .kept li:nth-child(n + 7) { display: none; } }
 
-.pile-track { min-height: 100svh; background: var(--color-accent); color: var(--color-accent-ink); }
-@media (scripting: enabled) { .pile-track { min-height: 300svh; } }
-.pile { position: sticky; top: var(--nav-h); height: calc(100svh - var(--nav-h)); padding: var(--space-md) var(--gutter) 0; max-width: var(--container); margin-inline: auto; display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-sm); }
-.pile h2 { font-size: var(--text-display); font-variant-numeric: tabular-nums; }
-.pile .btn { background: var(--color-accent-ink); border-color: var(--color-accent-ink); color: var(--color-accent); }
-.pile .btn:focus-visible { outline-color: var(--color-accent-ink); }
-.tip { position: fixed; top: 0; left: 0; z-index: var(--z-tooltip); pointer-events: none; max-width: 18rem; padding: var(--space-xs) var(--space-sm); border-radius: 12px; background: var(--color-ink); color: var(--color-accent-ink); font-size: var(--text-sm); }
+.ending { position: relative; background: var(--color-accent); color: var(--color-accent-ink); padding: var(--space-3xl) var(--gutter); display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-md); }
+.ending > * { width: 100%; max-width: var(--container); margin-inline: auto; }
+.ending h2 { font-size: var(--text-display); }
+.ending .shelf { display: block; margin-block: var(--space-lg); }
+.ending .btn { width: auto; margin-inline: max(0px, (100% - var(--container)) / 2) 0; background: var(--color-accent-ink); border-color: var(--color-accent-ink); color: var(--color-accent); }
+.ending .btn:focus-visible { outline-color: var(--color-accent-ink); }
 
 @media (max-width: 56rem) {
   .bar { gap: var(--space-sm); }

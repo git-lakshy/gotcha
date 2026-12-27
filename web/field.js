@@ -243,5 +243,17 @@ void main() {
     };
   }
 
-  return { create };
+  // No graphics card (software drawing), or a small phone: draw less, and without one hold still.
+  let kind;
+  function device() {
+    if (kind) return kind;
+    const gl = document.createElement('canvas').getContext('webgl2', { failIfMajorPerformanceCaveat: true });
+    const info = gl?.getExtension('WEBGL_debug_renderer_info');
+    const soft = !gl || /swiftshader|llvmpipe|softpipe|software/i.test(gl.getParameter(info ? info.UNMASKED_RENDERER_WEBGL : gl.RENDERER));
+    gl?.getExtension('WEBGL_lose_context')?.loseContext();
+    kind = { soft, small: soft || (navigator.hardwareConcurrency || 8) <= 4 || (navigator.deviceMemory || 8) <= 4 };
+    return kind;
+  }
+
+  return { create, device };
 })();
