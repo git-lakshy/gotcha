@@ -4,6 +4,7 @@ pub mod bot;
 pub mod commands;
 pub mod export;
 pub mod files;
+pub mod inbox;
 pub mod links;
 pub mod replies;
 pub mod seen;

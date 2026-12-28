@@ -26,7 +26,7 @@ use reel_bot::{
     app::{
         App, Services,
         background::{self, TokenRefresher},
-        files, server, worker,
+        files, inbox, server, worker,
     },
     config::{Config, LlmProvider, Secret},
     db::Db,
@@ -2685,4 +2685,76 @@ async fn unsigned_messages_by_zernio_are_refused() {
         h.post("{}".into(), Some(sign("{}"))).await,
         StatusCode::NOT_FOUND
     );
+}
+
+#[tokio::test]
+async fn messages_are_asked_for_without_a_public_address() {
+    use wiremock::{
+        Mock, MockServer, ResponseTemplate,
+        matchers::{method, path},
+    };
+    let server = MockServer::start().await;
+    let h = harness_with(
+        |p| {
+            p.retain(|(name, _)| !name.starts_with("IG_"));
+            set(p, "ZERNIO_API_KEY", ZERNIO_KEY);
+            set(p, "ZERNIO_ACCOUNT_ID", "acc");
+            set(p, "ZERNIO_BASE_URL", &server.uri());
+        },
+        |e| e,
+    );
+    let zernio = h.app.services.zernio.clone().unwrap();
+    let show = async |updated: &str, messages: Vec<Value>| {
+        server.reset().await;
+        let list = json!({"data": [{"id": "c1", "updatedAt": updated}]});
+        for (at, body) in [
+            ("/conversations", list),
+            ("/conversations/c1/messages", json!({"data": messages})),
+        ] {
+            Mock::given(method("GET"))
+                .and(path(at))
+                .respond_with(ResponseTemplate::new(200).set_body_json(body))
+                .mount(&server)
+                .await;
+        }
+        inbox::look(&h.app, &zernio).await.unwrap();
+        h.app.flush_deliveries().await;
+        let asked = server.received_requests().await.unwrap().len();
+        (h.messenger.take(), asked)
+    };
+    let at = |time: &str, mut message: Value| {
+        message["sentAt"] = json!(time);
+        message
+    };
+    let old = at(
+        "2026-01-01T10:00:00.000Z",
+        from(OWNER, "old", Some("hi"), None),
+    );
+    let reel = at(
+        "2026-01-01T11:00:00.000Z",
+        from(OWNER, "r1", None, Some("best momos")),
+    );
+    let find = at(
+        "2026-01-01T11:00:09.000Z",
+        from(OWNER, "t1", Some("/find momos"), None),
+    );
+
+    // What was there before the bot was connected is left alone.
+    let (said, asked) = show("2026-01-01T10:00:01.000Z", vec![old.clone()]).await;
+    assert_eq!((said.len(), asked), (0, 1));
+    let (said, _) = show("2026-01-01T11:00:01.000Z", vec![reel.clone(), old.clone()]).await;
+    assert_eq!(said, ["Saved #1, processing."]);
+    h.work().await;
+    // Newest first, as Zernio lists them; what was handled is not handled again.
+    let all = || vec![find.clone(), reel.clone(), old.clone()];
+    let (said, _) = show("2026-01-01T11:00:10.000Z", all()).await;
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(said[0].contains("#1 food"), "{said:?}");
+    // Nothing changed, so the messages are not read.
+    assert_eq!(show("2026-01-01T11:00:10.000Z", all()).await, (vec![], 1));
+    // Taken back.
+    let mut gone = all();
+    gone[1]["isDeleted"] = json!(true);
+    show("2026-01-01T11:05:00.000Z", gone).await;
+    assert_eq!(h.total(), 0);
 }

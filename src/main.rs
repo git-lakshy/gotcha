@@ -16,7 +16,7 @@ use reel_bot::{
     app::{
         self, App, Services,
         background::{self, TokenRefresher},
-        files, links, replies, server, text, web, worker,
+        files, inbox, links, replies, server, text, web, worker,
     },
     config::{Config, LlmProvider},
     db::{Db, InsertOutcome, Job, Taken},
@@ -427,6 +427,14 @@ async fn serve(config: Config) -> anyhow::Result<()> {
     // One worker for each model, so that all of them are kept busy.
     for home in 0..app.services.routes.len() {
         tasks.spawn(worker::run(Arc::clone(&app), home, stopped.clone()));
+    }
+    // Without a public address nothing can be delivered here, so it is asked for.
+    if let (Some(zernio), None) = (&app.services.zernio, &app.config.public_base_url) {
+        tasks.spawn(inbox::run(
+            Arc::clone(&app),
+            Arc::clone(zernio),
+            stopped.clone(),
+        ));
     }
     tasks.spawn(background::purge_loop(Arc::clone(&app), stopped.clone()));
     if let Some(client) = client {

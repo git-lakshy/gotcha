@@ -86,6 +86,16 @@ fn text<'a>(value: &'a Value, at: &str) -> &'a str {
         .unwrap_or_default()
 }
 
+/// Safe to put into a path.
+fn is_plain(id: &str) -> bool {
+    !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric())
+}
+
+fn rows(page: &Value) -> impl Iterator<Item = &Value> {
+    let rows = page.get("data").and_then(Value::as_array);
+    rows.into_iter().flatten()
+}
+
 /// What Meta called this attachment, which may come under several names.
 fn attachment(value: &Value) -> Value {
     let kinds = ["/originalType", "/payload/type", "/type"].map(|at| text(value, at));
@@ -174,6 +184,19 @@ pub fn translate(body: &[u8], account: Option<&str>) -> anyhow::Result<Delivery>
         message,
         deleted,
     )))
+}
+
+pub struct Conversation {
+    pub id: String,
+    /// Changes with every message in it.
+    pub updated_at: String,
+}
+
+pub struct Listed {
+    pub sent_at: String,
+    pub deleted: bool,
+    /// In the shape of Meta's webhook.
+    pub body: Value,
 }
 
 impl Zernio {
@@ -271,11 +294,7 @@ impl Zernio {
     }
 
     async fn send(&self, to: &str, mut message: Value) -> Result<(), StageError> {
-        let Some(account) = &self.account else {
-            return Err(StageError::Permanent(anyhow!(
-                "ZERNIO_ACCOUNT_ID is not set"
-            )));
-        };
+        let account = self.account()?;
         // On Instagram a conversation goes by the id of the person in it.
         message["conversationId"] = json!(to);
         message["accountId"] = json!(account);
@@ -290,7 +309,7 @@ impl Zernio {
         id: &str,
         sender: &str,
     ) -> Result<Option<Value>, StageError> {
-        if !conversation.bytes().all(|b| b.is_ascii_alphanumeric()) {
+        if !is_plain(conversation) {
             return Ok(None);
         }
         let path = format!("/conversations/{conversation}/messages?sort=sent-desc&limit=20");
@@ -315,6 +334,50 @@ impl Zernio {
         }))
     }
 
+    fn account(&self) -> Result<&str, StageError> {
+        let account = self.account.as_deref();
+        account.ok_or_else(|| {
+            StageError::Permanent(anyhow!("ZERNIO_ACCOUNT_ID is not set (run whoami)"))
+        })
+    }
+
+    /// The ones with the newest messages.
+    pub async fn conversations(&self) -> Result<Vec<Conversation>, StageError> {
+        let account = self.account()?;
+        let path = format!("/conversations?platform=instagram&accountId={account}&limit=50");
+        let page = self.call(Method::GET, &path, None).await?;
+        Ok(rows(&page)
+            .map(|c| Conversation {
+                id: text(c, "/id").to_string(),
+                updated_at: text(c, "/updatedAt").to_string(),
+            })
+            .filter(|c| is_plain(&c.id) && !c.updated_at.is_empty())
+            .collect())
+    }
+
+    /// What people wrote in a conversation lately, oldest first.
+    pub async fn messages(&self, conversation: &str) -> Result<Vec<Listed>, StageError> {
+        let account = self.account()?;
+        if !is_plain(conversation) {
+            return Ok(Vec::new());
+        }
+        let path = format!("/conversations/{conversation}/messages?sort=sent-desc&limit=50");
+        let page = self.call(Method::GET, &path, None).await?;
+        let mut messages: Vec<Listed> = rows(&page)
+            .filter(|m| text(m, "/direction") == "incoming")
+            .map(|m| {
+                let deleted = m.get("isDeleted") == Some(&json!(true));
+                Listed {
+                    sent_at: text(m, "/sentAt").to_string(),
+                    deleted,
+                    body: meta_shape(text(m, "/senderId"), account, text(m, "/id"), m, deleted),
+                }
+            })
+            .collect();
+        messages.reverse();
+        Ok(messages)
+    }
+
     /// The connected Instagram accounts: id and username.
     pub async fn accounts(&self) -> Result<Vec<(String, String)>, StageError> {
         let page = self
@@ -331,11 +394,7 @@ impl Zernio {
 
     /// Has messages to the account delivered to this server.
     pub async fn subscribe(&self, public_base_url: &str) -> Result<(), StageError> {
-        let Some(account) = &self.account else {
-            return Err(StageError::Permanent(anyhow!(
-                "ZERNIO_ACCOUNT_ID is not set (run whoami)"
-            )));
-        };
+        let account = self.account()?;
         // One from before would deliver everything twice.
         let hooks = self.call(Method::GET, "/webhooks", None).await?;
         let old = hooks.get("data").and_then(Value::as_array);
