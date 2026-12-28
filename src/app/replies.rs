@@ -13,18 +13,22 @@ use super::{
 };
 
 pub const MAX_REPLY_BYTES: usize = 990;
-/// As many as can be picked with one or two digits and read at a glance.
-pub const MAX_RESULTS: usize = 10;
+/// Reels in one list. The rest come with "more".
+pub const PAGE: usize = 5;
 const MAX_LINK_BYTES: usize = 200;
 const TITLE_BYTES: usize = 60;
-const PICK: &str = "Send a number to see it.";
+const MORE: &str = "Send more for the next ones.";
+
+pub const NO_MORE: &str = "That was all of them.";
+pub const NOTHING_BEFORE: &str =
+    "There is no list to go on with. Type what you remember, like momos.";
 
 pub const HELP: &str = "Share a reel with me and I file it. To find it, type what you remember, like chowmein or goa beach.\n\
 recent: latest saves\n\
 food, travel, shopping, fitness, tech, learning, entertainment, other\n\
 missed: the ones I could not place\n\
 places [city]\n\
-a number: that one from the last list\n\
+more: the next ones of the last list\n\
 info <id>, send <id>\n\
 recat <id> <category>\n\
 delete <id>\n\
@@ -148,35 +152,37 @@ pub fn card(reel: &Reel, now: i64) -> Option<Card> {
     })
 }
 
-/// A numbered list of titles. Cards follow it, but not on a computer, so it has to
-/// be enough by itself.
-pub fn list(header: &str, reels: &[Reel]) -> String {
+/// One page of titles, after `before` others. Cards follow it, but not on a
+/// computer, so it has to be enough by itself.
+pub fn list(header: &str, before: usize, reels: &[Reel], more: bool) -> String {
     let mut out = format!("{header}\n");
-    for (number, reel) in (1..).zip(reels.iter().take(MAX_RESULTS)) {
+    for (number, reel) in (before + 1..).zip(reels) {
         out.push_str(&format!("\n{number}. {}", title(reel)));
     }
-    out.push_str("\n\n");
-    out.push_str(PICK);
+    if more {
+        out.push_str("\n\n");
+        out.push_str(MORE);
+    }
     ellipsize(&out, MAX_REPLY_BYTES)
 }
 
-/// "12 saved in food, newest today", and how many of them are shown if not all.
-pub fn count_line(total: u64, place: &str, reels: &[Reel], now: i64) -> String {
-    let newest = reels.first().map_or(now, |r| r.created_at);
-    let mut out = format!("{total} saved{place}, newest {}", age(newest, now));
-    if total > reels.len() as u64 {
-        out.push_str(&format!(". The last {}:", reels.len()));
+/// "12 saved in food, newest today", then "6 to 10 of 12 saved in food".
+pub fn count_line(total: u64, place: &str, before: usize, reels: &[Reel], now: i64) -> String {
+    if before > 0 {
+        let (first, last) = (before + 1, before + reels.len());
+        return format!("{first} to {last} of {total} saved{place}");
     }
-    out
+    let newest = reels.first().map_or(now, |r| r.created_at);
+    format!("{total} saved{place}, newest {}", age(newest, now))
 }
 
-/// "3 found for goa beach"; `more` when there are others that match less well.
-pub fn found_line(query: &str, shown: usize, more: bool) -> String {
+/// "3 found for goa beach", or "The 5 closest to goa beach" when there are `more`.
+pub fn found_line(query: &str, before: usize, shown: usize, more: bool) -> String {
     let query = reply_line(query, 60);
-    if more {
-        format!("The {shown} closest to {query}. Add a word to narrow it down.")
-    } else {
-        format!("{shown} found for {query}")
+    match (before, more) {
+        (0, false) => format!("{shown} found for {query}"),
+        (0, true) => format!("The {shown} closest to {query}"),
+        _ => format!("More for {query}"),
     }
 }
 
@@ -320,7 +326,7 @@ mod tests {
             .map(|i| reel(i, &"चाउमीन 🍜 noodles\n".repeat(50), Some(&long_link)))
             .collect();
         for text in [
-            list("Results:", &reels),
+            list("Results:", 5, &reels[..PAGE], true),
             info(&reels[0], 1_000_000),
             places(&reels),
             processed(&reels[0], true),
@@ -329,10 +335,10 @@ mod tests {
         ] {
             assert!(text.len() <= MAX_REPLY_BYTES, "{} {text}", text.len());
         }
-        let listed = list("39 found", &reels);
-        assert!(listed.contains("\n10. ") && !listed.contains("\n11. "));
+        let listed = list("39 found", 5, &reels[..PAGE], true);
+        assert!(listed.contains("\n6. ") && listed.contains("\n10. "));
         assert!(!listed.contains("http"), "{listed}");
-        assert!(listed.ends_with(PICK), "{listed}");
+        assert!(listed.ends_with(MORE), "{listed}");
     }
 
     #[test]
@@ -342,10 +348,9 @@ mod tests {
         let long = "A showcase of 36 different animation styles for the buttons of an app";
         let reels = [named.clone(), reel(4, long, None)];
         assert_eq!(
-            list("2 saved in food, newest today", &reels),
+            list("2 saved in food, newest today", 0, &reels, false),
             "2 saved in food, newest today\n\n1. Hakka noodles\n\
-             2. A showcase of 36 different animation styles for the buttons\n\n\
-             Send a number to see it."
+             2. A showcase of 36 different animation styles for the buttons"
         );
         named.places.clear();
         assert_eq!(processed(&named, false), "Hakka noodles\nFiled in food, #3");

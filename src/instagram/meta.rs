@@ -322,7 +322,12 @@ impl Messenger for Meta {
         self.send(recipient_id, message).await
     }
 
-    async fn send_cards(&self, recipient_id: &str, cards: &[Card]) -> Result<(), StageError> {
+    async fn send_cards(
+        &self,
+        recipient_id: &str,
+        cards: &[Card],
+        more: bool,
+    ) -> Result<(), StageError> {
         let element = |card: &Card| {
             let mut element = json!({
                 "title": card.title,
@@ -336,7 +341,11 @@ impl Messenger for Meta {
         };
         let elements: Vec<Value> = cards.iter().map(element).collect();
         let payload = json!({"template_type": "generic", "elements": elements});
-        let message = json!({"attachment": {"type": "template", "payload": payload}});
+        let mut message = json!({"attachment": {"type": "template", "payload": payload}});
+        if more {
+            let button = json!({"content_type": "text", "title": "Show more", "payload": "more"});
+            message["quick_replies"] = json!([button]);
+        }
         self.send(recipient_id, message).await
     }
 }

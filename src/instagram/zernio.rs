@@ -410,7 +410,12 @@ impl Messenger for Zernio {
         self.send(recipient_id, message).await
     }
 
-    async fn send_cards(&self, recipient_id: &str, cards: &[Card]) -> Result<(), StageError> {
+    async fn send_cards(
+        &self,
+        recipient_id: &str,
+        cards: &[Card],
+        more: bool,
+    ) -> Result<(), StageError> {
         let element = |card: &Card| {
             let mut element = json!({
                 "title": card.title,
@@ -423,7 +428,10 @@ impl Messenger for Zernio {
             element
         };
         let elements: Vec<Value> = cards.iter().map(element).collect();
-        let message = json!({"template": {"type": "generic", "elements": elements}});
+        let mut message = json!({"template": {"type": "generic", "elements": elements}});
+        if more {
+            message["quickReplies"] = json!([{"title": "Show more", "payload": "more"}]);
+        }
         self.send(recipient_id, message).await
     }
 }
@@ -592,9 +600,17 @@ mod tests {
             picture: picture.map(Into::into),
         };
         let cards = [card(Some("https://x.fbcdn.net/a.jpg")), card(None)];
-        client(&server).send_cards("777", &cards).await.unwrap();
-        let sent = server.received_requests().await.unwrap().remove(0);
-        let body: Value = serde_json::from_slice(&sent.body).unwrap();
+        for more in [true, false] {
+            client(&server)
+                .send_cards("777", &cards, more)
+                .await
+                .unwrap();
+        }
+        let sent = server.received_requests().await.unwrap();
+        let [body, last]: [Value; 2] =
+            [0, 1].map(|i| serde_json::from_slice(&sent[i].body).unwrap());
+        assert_eq!(body["quickReplies"][0]["title"], "Show more");
+        assert_eq!(last.get("quickReplies"), None);
         let elements = &body["template"]["elements"];
         assert_eq!(elements[0]["imageUrl"], "https://x.fbcdn.net/a.jpg");
         assert_eq!(elements[1].get("imageUrl"), None);
