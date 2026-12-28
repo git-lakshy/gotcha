@@ -28,10 +28,27 @@ jobs:
       - run: cargo test --locked
 
   container:
-    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        include:
+          - { runner: ubuntu-24.04, arch: amd64 }
+          - { runner: ubuntu-24.04-arm, arch: arm64 }
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v5
       - run: docker build -t gotcha .
-      # Fails unless ffmpeg and the data directory work inside it.
+      - run: docker image ls gotcha
+      # Locked down as in compose.yaml.
       - run: docker run --rm --read-only --tmpfs /tmp --cap-drop ALL gotcha reel-bot doctor
+      - run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      # Its ffmpeg is cut down, so every kind of file has to pass through it.
+      - run: scripts/check-image.sh
+      - run: docker save gotcha | gzip > gotcha-${{ matrix.arch }}.tar.gz
+      - uses: actions/upload-artifact@v4
+        if: github.ref == 'refs/heads/main'
+        with:
+          name: gotcha-${{ matrix.arch }}
+          path: gotcha-${{ matrix.arch }}.tar.gz
+          compression-level: 0
+          retention-days: 3

@@ -1,25 +1,32 @@
 # The bot on your own server: docker compose up -d --build
 # Settings and secrets come from .env (copy .env.example). DATA_DIR and BIND_ADDR
-# are fixed here. Nothing is open to the network: put a tunnel in front of 8080.
+# are fixed here. No port is opened: a tunnel for PUBLIC_BASE_URL goes into this
+# file as another service and reaches the bot at http://bot:8080.
+name: gotcha
 services:
   bot:
     build: .
     image: gotcha
+    init: true
     restart: unless-stopped
     env_file: .env
     environment:
       DATA_DIR: /data
       BIND_ADDR: 0.0.0.0:8080
-    ports:
-      - "127.0.0.1:8080:8080"
     volumes:
       - data:/data
+    cpus: 1
+    mem_limit: 1g
+    pids_limit: 200
     read_only: true
     tmpfs:
       - /tmp
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
     stop_grace_period: 35s
+    logging:
+      driver: json-file
+      options: { max-size: 10m, max-file: "3" }
 
 volumes:
   data:
