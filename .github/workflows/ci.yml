@@ -26,3 +26,12 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --all-targets --locked -- -D warnings
       - run: cargo test --locked
+
+  container:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+      - run: docker build -t gotcha .
+      # Fails unless ffmpeg and the data directory work inside it.
+      - run: docker run --rm --read-only --tmpfs /tmp --cap-drop ALL gotcha reel-bot doctor

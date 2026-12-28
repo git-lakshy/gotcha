@@ -1,0 +1,39 @@
+# The bot on your own server: docker compose up -d --build
+# Settings and secrets come from .env (copy .env.example). DATA_DIR and BIND_ADDR
+# are fixed here. Nothing is open to the network: put a tunnel in front of 8080.
+services:
+  bot:
+    build: .
+    image: gotcha
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      DATA_DIR: /data
+      BIND_ADDR: 0.0.0.0:8080
+    ports:
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - data:/data
+      # Speech models from scripts/fetch-whisper-model.sh: WHISPER_MODEL=/models/ggml-small.bin
+      - ./models:/models:ro
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    stop_grace_period: 35s
+
+  # A free vision model instead of a paid one: docker compose --profile local up -d
+  # with LLM_PROVIDER=local and LLM_BASE_URL=http://eyes:8080 in .env.
+  eyes:
+    profiles: [local]
+    image: ghcr.io/ggml-org/llama.cpp:server
+    restart: unless-stopped
+    command: >-
+      --model /models/eyes.gguf --mmproj /models/eyes-mmproj.gguf
+      --ctx-size 16384 --parallel 1 --jinja --host 0.0.0.0 --port 8080
+    volumes:
+      - ./models:/models:ro
+
+volumes:
+  data:
