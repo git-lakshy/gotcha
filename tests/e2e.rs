@@ -34,6 +34,7 @@ use reel_bot::{
     extract::{Extractor, build_extractor},
     geocode::Geocoder,
     instagram::{Messenger, client::RefreshedToken},
+    open::{LinkOpener, Opened},
     transcribe::{NoTranscriber, Transcriber},
     types::{Category, ExtractedPlace, Extraction, ExtractionInput, ReelStatus, now},
 };
@@ -108,6 +109,22 @@ impl Fetcher for FakeFetcher {
     }
 }
 
+/// Answers what it was told to, then that every post is gone.
+#[derive(Default)]
+struct FakeOpener {
+    answers: Mutex<VecDeque<Result<Opened, StageError>>>,
+    links: Mutex<Vec<String>>,
+}
+
+#[async_trait]
+impl LinkOpener for FakeOpener {
+    async fn open(&self, link: &str) -> Result<Opened, StageError> {
+        self.links.lock().unwrap().push(link.into());
+        let answer = self.answers.lock().unwrap().pop_front();
+        answer.unwrap_or_else(|| Err(StageError::permanent(std::io::Error::other("gone"))))
+    }
+}
+
 struct PanicsOnce {
     panicked: Mutex<bool>,
     inner: Arc<dyn Extractor>,
@@ -152,6 +169,7 @@ struct Harness {
     router: Router,
     messenger: Arc<FakeMessenger>,
     fetcher: Arc<FakeFetcher>,
+    opener: Arc<FakeOpener>,
     dir: TempDir,
 }
 
@@ -167,6 +185,7 @@ fn settings(data: &Path) -> Vec<(&'static str, String)> {
         ("API_TOKEN", API_TOKEN.into()),
         ("LLM_PROVIDER", "heuristic".into()),
         ("GEOCODER", "false".into()),
+        ("OPEN_LINKS", "false".into()),
     ]
 }
 
@@ -205,7 +224,11 @@ fn build_harness(
         failures: Mutex::default(),
         during: Mutex::default(),
     });
+    let opener = Arc::new(FakeOpener::default());
     let services = Services {
+        opener: config
+            .open_links
+            .then(|| opener.clone() as Arc<dyn LinkOpener>),
         messenger: Some(messenger.clone()),
         fetcher: fetcher.clone(),
         extractor: wrap(build_extractor(&config).unwrap()),
@@ -218,6 +241,7 @@ fn build_harness(
         app,
         messenger,
         fetcher,
+        opener,
         dir,
     }
 }
@@ -717,7 +741,10 @@ async fn an_unreadable_video_is_filed_from_its_caption() {
     // With no words at all there is nothing to file.
     h.deliver(OWNER, reel("m2", "2", "")).await;
     let said = h.work().await;
-    assert!(said[0].contains("couldn't process #2"), "{said:?}");
+    assert!(
+        said[0].contains("Missed this one: I couldn't open #2"),
+        "{said:?}"
+    );
     assert_eq!(
         h.app.db.get_reel(2).unwrap().unwrap().status,
         ReelStatus::Failed
@@ -811,7 +838,7 @@ async fn sharing_a_failed_reel_again_retries_it() {
         ["Trying #1 again."]
     );
     let said = h.work().await;
-    assert!(said[0].starts_with("Filed #1 "), "{said:?}");
+    assert!(said[0].contains("what #1 is about"), "{said:?}");
     assert_eq!(
         h.app.db.get_reel(1).unwrap().unwrap().status,
         ReelStatus::Ready
@@ -1552,7 +1579,7 @@ async fn b3_a_revived_reel_downloads_its_media_again() {
         ["Trying #1 again."]
     );
     let said = h.work().await;
-    assert!(said[0].starts_with("Filed #1 "), "{said:?}");
+    assert!(said[0].contains("what #1 is about"), "{said:?}");
     assert_eq!(h.fetcher.urls.lock().unwrap().len(), 2);
 }
 
@@ -1591,7 +1618,10 @@ async fn b5_media_on_an_unlisted_host_is_reported() {
 
     h.deliver(OWNER, message("m2", "10", "")).await;
     let said = h.work().await;
-    assert!(said[0].contains("couldn't process #2"), "{said:?}");
+    assert!(
+        said[0].contains("Missed this one: I couldn't open #2"),
+        "{said:?}"
+    );
 }
 
 #[tokio::test]
@@ -1645,7 +1675,7 @@ async fn b16_a_requeued_reel_is_not_reported_as_failed() {
     assert!(said.is_empty(), "{said:?}");
     // The new job still runs and reports.
     let said = h.work().await;
-    assert!(said[0].starts_with("Filed #1 "), "{said:?}");
+    assert!(said[0].contains("what #1 is about"), "{said:?}");
 }
 
 /// Runs the binary with nothing from the caller's environment.
@@ -1842,7 +1872,7 @@ async fn b10_a_running_job_does_not_write_back_unsent_words() {
     assert!(worker::run_one(&h.app).await.unwrap());
     assert!(!format!("{:?}", h.get(1)).contains("zebraword"));
     let said = h.work().await;
-    assert!(said[0].starts_with("Filed #1 "), "{said:?}");
+    assert!(said[0].contains("what #1 is about"), "{said:?}");
     assert!(!format!("{:?}", h.get(1)).contains("zebraword"));
 }
 
@@ -2171,4 +2201,168 @@ async fn without_a_public_address_there_is_no_web_link() {
     );
     let replies = h.say("w1", "web").await;
     assert!(replies[0].contains("PUBLIC_BASE_URL"), "{replies:?}");
+}
+
+fn set(pairs: &mut Vec<(&'static str, String)>, name: &'static str, value: &str) {
+    pairs.retain(|(n, _)| *n != name);
+    pairs.push((name, value.into()));
+}
+
+/// Notes how many pictures it was shown.
+struct Looks {
+    seen: Mutex<Vec<(usize, String)>>,
+    answer: Category,
+}
+
+#[async_trait]
+impl Extractor for Looks {
+    async fn extract(&self, input: ExtractionInput<'_>) -> Result<Extraction, StageError> {
+        self.seen
+            .lock()
+            .unwrap()
+            .push((input.frames.len(), input.caption.into()));
+        Ok(Extraction {
+            category: self.answer,
+            summary: format!("seen in {} frames", input.frames.len()),
+            tags: vec!["waterfall".into()],
+            keywords: vec![],
+            places: vec![],
+        })
+    }
+}
+
+fn looking(answer: Category) -> (Harness, Arc<Looks>) {
+    let eyes = Arc::new(Looks {
+        seen: Mutex::default(),
+        answer,
+    });
+    let h = harness_with(|p| set(p, "OPEN_LINKS", "true"), |_| eyes.clone());
+    (h, eyes)
+}
+
+#[tokio::test]
+async fn a_pasted_link_is_opened_and_its_video_watched() {
+    let (h, eyes) = looking(Category::Travel);
+    h.opener.answers.lock().unwrap().push_back(Ok(Opened {
+        media_url: Some("https://x.fbcdn.net/v.mp4?sig=1".into()),
+        caption: "Unique places around Gokarna".into(),
+    }));
+    let link = "https://www.instagram.com/reel/AbC123/";
+    assert_eq!(h.say("m1", link).await, ["Saved #1, processing."]);
+    let said = h.work().await;
+    assert!(said[0].starts_with("Filed #1 travel"), "{said:?}");
+    assert!(!said[0].contains("from the text only"), "{said:?}");
+    assert_eq!(*h.opener.links.lock().unwrap(), [link]);
+    let seen = eyes.seen.lock().unwrap().clone();
+    assert!(seen[0].0 > 1, "several frames were looked at: {seen:?}");
+    assert_eq!(seen[0].1, "Unique places around Gokarna");
+
+    let stored = h.get(1);
+    assert_eq!(stored.caption, "Unique places around Gokarna");
+    assert!(stored.thumbnail_path.is_some());
+    // The link gives the reel back, so the video need not stay.
+    assert_eq!(stored.video_path, None);
+    assert!(!h.data("media/1.mp4").exists());
+    assert_eq!(h.say("m2", "send 1").await, [link]);
+    assert!(h.say("m3", "gokarna").await[0].contains("#1 "));
+
+    // Deleted since: what was seen in the video is not forgotten.
+    h.say("m4", &format!("go in october {link}")).await;
+    h.work().await;
+    let after = h.get(1);
+    assert_eq!(after.status, ReelStatus::Ready);
+    assert_eq!(after.tags, ["waterfall"]);
+    assert_eq!(after.note, "go in october");
+}
+
+#[tokio::test]
+async fn a_link_that_leads_off_the_media_hosts_is_not_followed() {
+    let (h, _) = looking(Category::Travel);
+    h.opener.answers.lock().unwrap().push_back(Ok(Opened {
+        media_url: Some("https://192.168.0.1/admin".into()),
+        caption: String::new(),
+    }));
+    h.say("m1", "https://www.instagram.com/reel/AbC123/").await;
+    h.work().await;
+    assert!(h.fetcher.urls.lock().unwrap().is_empty());
+    assert_eq!(h.get(1).status, ReelStatus::Failed);
+}
+
+#[tokio::test]
+async fn what_cannot_be_placed_is_missed_until_it_is_moved() {
+    // The post is gone and came without words.
+    let (h, _) = looking(Category::Missed);
+    h.say("m1", "https://www.instagram.com/reel/Gone1/").await;
+    let said = h.work().await;
+    assert!(said[0].starts_with("Missed this one"), "{said:?}");
+    assert_eq!(h.get(1).category, Category::Missed);
+    // Watched, but it says nothing.
+    h.deliver(OWNER, reel("m2", "2", "")).await;
+    let said = h.work().await;
+    assert!(said[0].contains("recat 2"), "{said:?}");
+    assert_eq!(h.get(2).status, ReelStatus::Ready);
+
+    let list = h.say("a1", "missed this").await;
+    assert!(
+        list[0].starts_with("missed this:") && list[0].contains("#1 ") && list[0].contains("#2 "),
+        "{list:?}"
+    );
+    assert_eq!(h.say("a2", "recat 2 food").await, ["#2 is now food."]);
+    assert!(!h.say("a3", "missed").await[0].contains("#2 "));
+}
+
+#[tokio::test]
+async fn open_signup_gives_everyone_a_library_and_a_limit() {
+    let h = harness_with(
+        |p| {
+            set(p, "OPEN_SIGNUP", "true");
+            set(p, "DAILY_LIMIT", "2");
+        },
+        |e| e,
+    );
+    let new = "777";
+    let text = |mid: &str, t: &str| json!({ "mid": mid, "text": t });
+    let hello = h.deliver(new, text("h1", "hello")).await;
+    assert!(hello[0].starts_with("Nothing saved yet."), "{hello:?}");
+    for i in 1..=2 {
+        let said = h
+            .deliver(new, reel(&format!("m{i}"), &format!("{i}"), "momos"))
+            .await;
+        assert!(said[0].starts_with("Saved #"), "{said:?}");
+    }
+    // Deleting makes no room, and the listed owner has no limit.
+    h.deliver(new, text("d1", "delete 1")).await;
+    let said = h.deliver(new, reel("m3", "3", "momos")).await;
+    assert!(said[0].starts_with("Not saved"), "{said:?}");
+    for i in 4..=7 {
+        let said = h
+            .deliver(OWNER, reel(&format!("m{i}"), &format!("{i}"), "dosa"))
+            .await;
+        assert!(said[0].starts_with("Saved #"), "{said:?}");
+    }
+    h.work().await;
+
+    let asked = h.deliver(new, text("f1", "forget me")).await;
+    assert!(asked[0].contains("all 1 reels"), "{asked:?}");
+    assert_eq!(h.total(), 5);
+    h.deliver(new, text("f2", "forget me yes")).await;
+    assert_eq!(h.total(), 4, "only their own");
+    assert_eq!(h.stored(new), 0, "nor any message of theirs");
+    assert!(!h.data("media/2.mp4").exists());
+}
+
+#[tokio::test]
+async fn people_take_turns() {
+    let h = harness_with(|p| set(p, "OPEN_SIGNUP", "true"), |e| e);
+    for i in 1..=3 {
+        h.deliver("a", reel(&format!("a{i}"), &format!("{i}"), "momos"))
+            .await;
+    }
+    h.deliver("b", reel("b1", "9", "dosa")).await;
+    let mut order = Vec::new();
+    while let Some(job) = h.app.db.claim_job(now(), 60).unwrap() {
+        order.push(job.reel_id);
+        h.app.db.complete_job(job.id).unwrap();
+    }
+    assert_eq!(order, [1, 4, 2, 3]);
 }

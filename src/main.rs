@@ -16,7 +16,7 @@ use reel_bot::{
     app::{
         self, App, Services,
         background::{self, TokenRefresher},
-        files, replies, server, text, web, worker,
+        files, links, replies, server, text, web, worker,
     },
     config::{Config, LlmProvider},
     db::{Db, InsertOutcome, Job, Taken},
@@ -24,7 +24,7 @@ use reel_bot::{
     extract::build_extractor,
     geocode::{Geocoder, Nominatim},
     instagram::{InstagramClient, Messenger},
-    media,
+    media, open,
     search::SearchQuery,
     transcribe::build_transcriber,
     types::{Category, NewReel, ReelStatus, now, truncate},
@@ -45,8 +45,9 @@ struct Cli {
 enum Command {
     /// Run the webhook server and worker (the default).
     Serve,
-    /// Index a local video; no Instagram needed.
+    /// Index a local video or an Instagram link; no Instagram account needed.
     Add {
+        #[arg(value_name = "FILE_OR_LINK")]
         file: PathBuf,
         #[arg(long)]
         caption: Option<String>,
@@ -270,6 +271,9 @@ fn build_services(
             &config.media_hosts,
             config.max_video_bytes,
         )?),
+        opener: config
+            .open_links
+            .then(|| Arc::new(open::YtDlp) as Arc<dyn open::LinkOpener>),
         extractor: build_extractor(config)?,
         fallback: build_extractor(&Config {
             llm_provider: LlmProvider::Heuristic,
@@ -334,9 +338,14 @@ fn warn_about_gaps(config: &Config) {
             "INSTAGRAM IS NOT CONFIGURED: no webhooks or replies. Set IG_APP_SECRET, IG_VERIFY_TOKEN and IG_ACCESS_TOKEN."
         );
     }
-    if config.allowed_senders.is_empty() {
+    if config.llm_provider == LlmProvider::Heuristic {
         tracing::warn!(
-            "ALLOWED_SENDER_IDS IS EMPTY: every message is ignored. Message the bot, then add the sender id this log prints."
+            "NO MODEL IS SET: videos are not looked at, reels are filed by their words only. Set ANTHROPIC_API_KEY, or LLM_PROVIDER=local."
+        );
+    }
+    if config.allowed_senders.is_empty() && !config.open_signup {
+        tracing::warn!(
+            "ALLOWED_SENDER_IDS IS EMPTY: every message is ignored. Message the bot, then add the sender id this log prints, or set OPEN_SIGNUP=true."
         );
     }
     if config.public_base_url.is_none() {
@@ -351,6 +360,9 @@ async fn serve(config: Config) -> anyhow::Result<()> {
     media::check_tools()
         .await
         .context("ffmpeg and ffprobe are required")?;
+    if config.open_links && !open::available().await {
+        tracing::warn!("yt-dlp does not run here, so pasted links cannot be opened");
+    }
     let db = open_store(&config)?;
     // Bound first: if another instance holds the port, its leases stay its own.
     let listener = tokio::net::TcpListener::bind(config.bind_addr)
@@ -417,12 +429,53 @@ fn file_digest(path: &Path) -> std::io::Result<String> {
     }
 }
 
+async fn add_link(
+    config: Config,
+    link: String,
+    caption: Option<String>,
+    note: Option<String>,
+) -> anyhow::Result<()> {
+    let db = open_store(&config)?;
+    let client = instagram_client(&config, &db)?;
+    let app = build_app(config, db, client)?;
+    let digest = hex::encode(Sha256::digest(&link));
+    let reel = NewReel {
+        sender_id: "cli".to_string(),
+        message_id: format!("cli-{}", truncate(&digest, 32)),
+        source_url: Some(link),
+        caption: caption.unwrap_or_default(),
+        note: note.unwrap_or_default(),
+        ..NewReel::default()
+    };
+    match app.db.insert_reel_held(&reel, now(), worker::LEASE_SECS)? {
+        (InsertOutcome::Inserted(id), Some(job)) => {
+            worker::run_job(&app, job).await?;
+            report_reel(&app, id)
+        }
+        // Added before: one that failed, or has new words, is worth another go.
+        (InsertOutcome::Updated(id), _) => run_reel(&app, id).await,
+        (outcome, _) => {
+            let id = outcome.id();
+            match app.db.get_reel(id)?.map(|r| r.status) {
+                Some(ReelStatus::Ready) => {
+                    println!("already added as #{id}");
+                    Ok(())
+                }
+                _ => run_reel(&app, id).await,
+            }
+        }
+    }
+}
+
 async fn add(
     config: Config,
     file: &Path,
     caption: Option<String>,
     note: Option<String>,
 ) -> anyhow::Result<()> {
+    if let Some(link) = file.to_str().and_then(links::instagram_link) {
+        return add_link(config, link, caption, note).await;
+    }
     let metadata =
         std::fs::metadata(file).with_context(|| format!("cannot read {}", file.display()))?;
     if !metadata.is_file() || metadata.len() == 0 {
@@ -613,11 +666,27 @@ async fn doctor() -> anyhow::Result<()> {
     if let Err(e) = built {
         broken |= !report(false, "settings", text::redact_queries(&format!("{e:#}")));
     }
-    report(
-        true,
-        "extraction",
-        format!("{:?}, model {}", config.llm_provider, config.llm_model),
-    );
+    match config.llm_provider {
+        LlmProvider::Heuristic => report(
+            false,
+            "eyes",
+            "no model: videos are not looked at. Set ANTHROPIC_API_KEY, or LLM_PROVIDER=local",
+        ),
+        LlmProvider::Anthropic => report(true, "eyes", format!("Claude, {}", config.llm_model)),
+        LlmProvider::Local => report(true, "eyes", format!("local model, {}", config.llm_model)),
+    };
+    if config.open_links {
+        let runs = open::available().await;
+        report(
+            runs,
+            "links",
+            if runs {
+                "pasted links are opened with yt-dlp"
+            } else {
+                "yt-dlp does not run here; install it or set OPEN_LINKS=false"
+            },
+        );
+    }
     match &config.instagram {
         Some(i) => {
             report(
@@ -642,9 +711,13 @@ async fn doctor() -> anyhow::Result<()> {
         }
     }
     report(
-        !config.allowed_senders.is_empty(),
-        "allowed senders",
-        format!("{} in ALLOWED_SENDER_IDS", config.allowed_senders.len()),
+        config.open_signup || !config.allowed_senders.is_empty(),
+        "people",
+        if config.open_signup {
+            format!("open to everyone, {} reels a day each", config.daily_limit)
+        } else {
+            format!("{} in ALLOWED_SENDER_IDS", config.allowed_senders.len())
+        },
     );
     report(
         config.public_base_url.is_some(),

@@ -508,6 +508,7 @@ mod tests {
         let services = Services {
             messenger: None,
             fetcher: Arc::new(Downloader::new(&config.media_hosts, 1024).unwrap()),
+            opener: None,
             extractor: build_extractor(&config).unwrap(),
             fallback: build_extractor(&config).unwrap(),
             transcriber: Arc::new(NoTranscriber),

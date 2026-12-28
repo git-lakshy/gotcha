@@ -25,7 +25,7 @@ use tokio::{
 
 use crate::{
     config::Config, db::Db, download::Fetcher, extract::Extractor, instagram::Messenger,
-    transcribe::Transcriber,
+    open::LinkOpener, transcribe::Transcriber,
 };
 
 pub const LIST_PAGE: u32 = 200;
@@ -34,6 +34,8 @@ pub struct Services {
     /// Absent when Instagram is not configured; replies are then dropped.
     pub messenger: Option<Arc<dyn Messenger>>,
     pub fetcher: Arc<dyn Fetcher>,
+    /// Absent when links are not to be opened; they are then kept as links.
+    pub opener: Option<Arc<dyn LinkOpener>>,
     pub extractor: Arc<dyn Extractor>,
     /// Keyword rules, used when `extractor` has failed for good, so that an API
     /// outage or a bad key cannot leave a reel unfiled.

@@ -16,6 +16,8 @@ pub enum Command {
     UnknownCategory(String),
     Category(Category),
     Usage(&'static str),
+    /// Delete everything about this person; false only asks whether they are sure.
+    Forget(bool),
     Search(String),
 }
 
@@ -67,6 +69,15 @@ pub fn parse(text: &str) -> Command {
         ("recent", []) => Command::Recent,
         ("stats", []) => Command::Stats,
         ("web", []) => Command::Web,
+        ("missed", [this]) if this.eq_ignore_ascii_case("this") => {
+            Command::Category(Category::Missed)
+        }
+        ("forget", [me]) if me.eq_ignore_ascii_case("me") => Command::Forget(false),
+        ("forget", [me, yes])
+            if me.eq_ignore_ascii_case("me") && yes.eq_ignore_ascii_case("yes") =>
+        {
+            Command::Forget(true)
+        }
         ("places", []) => Command::Places(None),
         ("places", _) => city(args).map_or_else(search, |c| Command::Places(Some(c))),
         ("send", _) => one_id(Command::Send, "Use: send <id>"),
@@ -125,6 +136,15 @@ mod tests {
         );
         assert_eq!(parse("Food"), Command::Category(Category::Food));
         assert_eq!(parse("/travel"), Command::Category(Category::Travel));
+        for text in ["missed", "Missed this"] {
+            assert_eq!(parse(text), Command::Category(Category::Missed));
+        }
+        assert_eq!(parse("Forget me"), Command::Forget(false));
+        assert_eq!(parse("forget me yes"), Command::Forget(true));
+        assert_eq!(
+            parse("forget me not flowers"),
+            search("forget me not flowers")
+        );
     }
 
     #[test]

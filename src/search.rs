@@ -255,10 +255,12 @@ impl Parsed {
         }
     }
 
-    /// "other momo stalls" is not about the Other category.
+    /// "other momo stalls" is not about the Other category, nor "the bus I missed"
+    /// about the Missed one.
     fn settle(&mut self) {
         if !self.words.is_empty() {
-            self.categories.retain(|&c| c != Category::Other);
+            self.categories
+                .retain(|&c| !matches!(c, Category::Other | Category::Missed));
         }
     }
 }

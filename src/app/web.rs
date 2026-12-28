@@ -233,7 +233,7 @@ async fn require_session(
         .and_then(|v| v.strip_prefix("Bearer "))
         .and_then(|token| sessions.verify(token, now()))
         // Leaving the allowlist ends the session at once.
-        .filter(|(sender, _)| app.config.allowed_senders.contains(*sender))
+        .filter(|(sender, _)| app.config.allows(sender))
         .map(|(sender, expires)| Viewer {
             sender: sender.into(),
             expires,

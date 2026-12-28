@@ -17,7 +17,9 @@ use crate::{
     download::MediaType,
     error::StageError,
     media,
-    types::{ExtractedPlace, Extraction, ExtractionInput, Reel, ReelStatus, now, truncate},
+    types::{
+        Category, ExtractedPlace, Extraction, ExtractionInput, Reel, ReelStatus, now, truncate,
+    },
 };
 
 use super::{App, bot, files, links, replies, stopped, text::one_line};
@@ -30,8 +32,12 @@ const JOB_TIMEOUT: Duration = Duration::from_secs(60 * 60);
 pub const LEASE_SECS: i64 = 70 * 60;
 const POLL: Duration = Duration::from_secs(5);
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(20);
-const FRAME_COUNT: u32 = 8;
-const FRAME_MAX_SIDE: u32 = 896;
+/// One frame per this much video, so that every item of a "10 places" reel is
+/// seen. At this size the words on them stay legible.
+const SECS_PER_FRAME: f64 = 1.5;
+const MIN_FRAMES: f64 = 8.0;
+const MAX_FRAMES: f64 = 20.0;
+const FRAME_MAX_SIDE: u32 = 640;
 const MAX_TRANSCRIPT_BYTES: usize = 20_000;
 
 pub fn retry_delay(attempts: u32) -> Option<i64> {
@@ -48,8 +54,8 @@ enum Done {
     Gone,
     /// Complete, with nothing to report: a link saved on its own.
     Silent,
-    /// Filed; the sender is told if they have not been. `caption_only` means the
-    /// media was unreadable.
+    /// Filed; the sender is told if they have not been. `caption_only` means that
+    /// nothing in the video was looked at.
     Filed {
         caption_only: bool,
     },
@@ -197,14 +203,17 @@ async fn settle(
                     replies::processed(&reel, caption_only),
                 ));
             }
-            if finished && !app.config.keep_videos {
+            // A reel with a lasting link is sent back as that link, and can be
+            // fetched again.
+            let linked = reel.source_url.as_deref().and_then(links::lasting);
+            if finished && (!app.config.keep_videos || linked.is_some()) {
                 drop_video(app, &reel)?;
             }
         }
     }
 
     // Sent last: a reply that fails must not affect the job.
-    if let Some((to, text)) = notify.filter(|(to, _)| app.config.allowed_senders.contains(to)) {
+    if let Some((to, text)) = notify.filter(|(to, _)| app.config.allows(to)) {
         bot::send_text(app, &to, &text).await;
     }
     Ok(())
@@ -299,6 +308,12 @@ async fn transcribe(
     Ok(truncate(text.trim(), MAX_TRANSCRIPT_BYTES).to_string())
 }
 
+fn frame_count(duration_secs: f64) -> u32 {
+    (duration_secs / SECS_PER_FRAME)
+        .ceil()
+        .clamp(MIN_FRAMES, MAX_FRAMES) as u32
+}
+
 /// Frames and transcript. Losing the transcript is not an error on the last try.
 async fn analyse(
     app: &App,
@@ -307,7 +322,13 @@ async fn analyse(
 ) -> Result<(Vec<Vec<u8>>, String), StageError> {
     let info = media::probe(video).await?;
     let frames = if info.has_video {
-        media::extract_frames(video, &info, FRAME_COUNT, FRAME_MAX_SIDE).await?
+        media::extract_frames(
+            video,
+            &info,
+            frame_count(info.duration_secs),
+            FRAME_MAX_SIDE,
+        )
+        .await?
     } else {
         Vec::new()
     };
@@ -343,7 +364,7 @@ fn bare_extraction(reel: &Reel) -> Extraction {
         .into_iter()
         .find(|t| !t.trim().is_empty());
     Extraction {
-        category: reel.category,
+        category: Category::Missed,
         summary: text.map_or_else(|| "Saved link".to_string(), |t| one_line(t, 200)),
         tags: Vec::new(),
         keywords: Vec::new(),
@@ -369,6 +390,35 @@ fn current_extraction(reel: &Reel) -> Extraction {
     }
 }
 
+/// The video is gone this time, so what was seen in it before still counts.
+fn keep_what_was_seen(mut new: Extraction, reel: &Reel) -> Extraction {
+    let old = current_extraction(reel);
+    if new.category == Category::Missed {
+        new.category = old.category;
+        new.summary = old.summary;
+    }
+    new.tags.extend(old.tags);
+    new.keywords.extend(old.keywords);
+    new.places.extend(old.places);
+    new
+}
+
+/// Looks up what is behind a pasted link. Returns the address of its media, and
+/// adds the caption to a reel that has none.
+async fn open_link(app: &App, reel: &mut Reel, link: &str) -> Result<Option<String>, StageError> {
+    let Some(opener) = &app.services.opener else {
+        return Ok(None);
+    };
+    let opened = opener.open(link).await?;
+    if reel.caption.trim().is_empty() && !opened.caption.trim().is_empty() {
+        app.db
+            .set_caption(reel.id, &opened.caption)
+            .map_err(db_error)?;
+        reel.caption = opened.caption;
+    }
+    Ok(opened.media_url)
+}
+
 fn save(
     app: &App,
     reel: &Reel,
@@ -391,7 +441,7 @@ fn save(
 /// One go at a job. An error is returned to be retried, or when nothing at all
 /// can be made of the reel. `last` turns retryable failures into fallbacks.
 async fn attempt(app: &App, job: Job, last: bool) -> Result<Done, StageError> {
-    let Some(reel) = app.db.get_reel(job.reel_id).map_err(db_error)? else {
+    let Some(mut reel) = app.db.get_reel(job.reel_id).map_err(db_error)? else {
         return Ok(Done::Gone);
     };
     let data: &PathBuf = &app.config.data_dir;
@@ -401,12 +451,19 @@ async fn attempt(app: &App, job: Job, last: bool) -> Result<Done, StageError> {
         .video_path
         .clone()
         .filter(|rel| files::resolve(data, rel).is_some());
-    // A page link is kept as a link; anything else is meant to be the media.
-    let media = reel
-        .source_url
-        .as_deref()
-        .filter(|u| links::lasting(u).is_none());
-    if let (None, Some(url)) = (&video, media) {
+    let mut media = reel.source_url.clone();
+    // A link to a page leads to the media; anything else is meant to be it.
+    if let Some(link) = media.take_if(|u| links::lasting(u).is_some())
+        && video.is_none()
+        && links::instagram_link(&link).is_some()
+    {
+        match open_link(app, &mut reel, &link).await {
+            Ok(found) => media = found,
+            Err(e) if e.is_transient() && !last => return Err(e),
+            Err(e) => problem = Some(e),
+        }
+    }
+    if let (None, Some(url)) = (&video, media.as_deref()) {
         if links::is_fetchable(url, &app.config.media_hosts) {
             match download(app, &reel, url).await {
                 Ok(Some(rel)) => video = Some(rel),
@@ -496,8 +553,13 @@ async fn attempt(app: &App, job: Job, last: bool) -> Result<Done, StageError> {
         transcript: &transcript,
         frames: &frames,
     };
-    let caption_only = problem.is_some();
-    let file = |extraction: Extraction| -> Result<Done, StageError> {
+    let caption_only = problem.is_some() || frames.is_empty();
+    let file = |extraction: Extraction, caption_only| -> Result<Done, StageError> {
+        let extraction = if video.is_none() && has_extraction(&reel) {
+            keep_what_was_seen(extraction, &reel)
+        } else {
+            extraction
+        };
         Ok(if save(app, &reel, &transcript, &extraction)? {
             Done::Filed { caption_only }
         } else {
@@ -505,7 +567,7 @@ async fn attempt(app: &App, job: Job, last: bool) -> Result<Done, StageError> {
         })
     };
     let error = match app.services.extractor.extract(input).await {
-        Ok(extraction) => return file(extraction),
+        Ok(extraction) => return file(extraction, caption_only),
         Err(e) if e.is_transient() && !last => return Err(e),
         Err(e) => e,
     };
@@ -517,8 +579,9 @@ async fn attempt(app: &App, job: Job, last: bool) -> Result<Done, StageError> {
         return Err(error);
     }
     tracing::warn!(reel = reel.id, error = %app.redact(&error), "extraction failed; using keyword rules");
+    // The rules cannot look at pictures.
     match app.services.fallback.extract(input).await {
-        Ok(extraction) => file(extraction),
+        Ok(extraction) => file(extraction, true),
         Err(_) => {
             // Keep the transcript and a summary even though the job has failed.
             save(app, &reel, &transcript, &bare_extraction(&reel))?;
@@ -535,6 +598,12 @@ mod tests {
     fn backs_off_then_gives_up() {
         let delays: Vec<_> = (1..=MAX_ATTEMPTS).map(retry_delay).collect();
         assert_eq!(delays, [Some(60), Some(300), Some(1800), Some(7200), None]);
+    }
+
+    #[test]
+    fn longer_reels_get_more_frames() {
+        let counts = [0.0, 7.0, 21.0, 28.0, 104.0, f64::INFINITY].map(frame_count);
+        assert_eq!(counts, [8, 8, 14, 19, 20, 20]);
     }
 
     #[test]

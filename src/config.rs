@@ -24,6 +24,8 @@ impl std::fmt::Debug for Secret {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LlmProvider {
     Anthropic,
+    /// A vision model on this machine or its container network.
+    Local,
     Heuristic,
 }
 
@@ -45,9 +47,15 @@ pub struct Config {
     pub public_base_url: Option<String>,
     pub api_token: Option<Secret>,
     pub allowed_senders: HashSet<String>,
+    /// Anyone who messages the bot gets a library, not just `allowed_senders`.
+    pub open_signup: bool,
+    /// Reels a day from one person who is not in `allowed_senders`.
+    pub daily_limit: u32,
+    /// Look up the video behind a pasted Instagram link.
+    pub open_links: bool,
     pub llm_provider: LlmProvider,
     pub anthropic_api_key: Option<Secret>,
-    pub anthropic_base_url: Option<String>,
+    pub llm_base_url: Option<String>,
     pub llm_model: String,
     pub llm_effort: String,
     pub whisper_model: Option<PathBuf>,
@@ -95,13 +103,17 @@ impl Config {
             .as_deref()
         {
             Some("anthropic") => LlmProvider::Anthropic,
+            Some("local") => LlmProvider::Local,
             Some("heuristic") => LlmProvider::Heuristic,
             None if anthropic_api_key.is_some() => LlmProvider::Anthropic,
             None => LlmProvider::Heuristic,
-            Some(_) => bail!("LLM_PROVIDER must be anthropic or heuristic"),
+            Some(_) => bail!("LLM_PROVIDER must be anthropic, local or heuristic"),
         };
         if llm_provider == LlmProvider::Anthropic && anthropic_api_key.is_none() {
             bail!("LLM_PROVIDER=anthropic needs ANTHROPIC_API_KEY");
+        }
+        if llm_provider == LlmProvider::Local && get("LLM_BASE_URL").is_none() {
+            bail!("LLM_PROVIDER=local needs LLM_BASE_URL");
         }
 
         let instagram = match (
@@ -167,9 +179,15 @@ impl Config {
             allowed_senders: list(get("ALLOWED_SENDER_IDS").unwrap_or_default())
                 .into_iter()
                 .collect(),
+            open_signup: flag("OPEN_SIGNUP", false)?,
+            daily_limit: match get("DAILY_LIMIT") {
+                None => 50,
+                Some(v) => v.parse().context("DAILY_LIMIT must be a number")?,
+            },
+            open_links: flag("OPEN_LINKS", true)?,
             llm_provider,
             anthropic_api_key,
-            anthropic_base_url: get("LLM_BASE_URL").map(trim_slash),
+            llm_base_url: get("LLM_BASE_URL").map(trim_slash),
             llm_model: get("LLM_MODEL").unwrap_or_else(|| "claude-haiku-5-5".into()),
             llm_effort: get("LLM_EFFORT").unwrap_or_else(|| "low".into()),
             whisper_model: get("WHISPER_MODEL").map(PathBuf::from),
@@ -183,6 +201,13 @@ impl Config {
             media_hosts,
             instagram,
         })
+    }
+}
+
+impl Config {
+    /// Whether this person may use the bot at all.
+    pub fn allows(&self, sender: &str) -> bool {
+        self.open_signup || self.allowed_senders.contains(sender)
     }
 }
 
@@ -206,6 +231,7 @@ mod tests {
         assert!(c.bind_addr.ip().is_loopback());
         assert!(c.allowed_senders.is_empty());
         assert!(c.api_token.is_none() && c.instagram.is_none());
+        assert!(!c.allows("1"), "nobody is let in by default");
         assert_eq!(c.llm_provider, LlmProvider::Heuristic);
         assert_eq!(c.llm_model, "claude-haiku-5-5");
     }
@@ -218,12 +244,14 @@ mod tests {
         assert!(load(&[("MEDIA_HOSTS", "com")]).is_err());
         assert!(load(&[("MAX_VIDEO_MB", "0")]).is_err());
         assert!(load(&[("LLM_PROVIDER", "anthropic")]).is_err());
+        assert!(load(&[("LLM_PROVIDER", "local")]).is_err());
+        assert!(load(&[("DAILY_LIMIT", "-1")]).is_err());
     }
 
     #[test]
     fn ignores_the_inherited_anthropic_base_url() {
         let c = load(&[("ANTHROPIC_BASE_URL", "https://proxy.example")]).unwrap();
-        assert_eq!(c.anthropic_base_url, None);
+        assert_eq!(c.llm_base_url, None);
     }
 
     #[test]

@@ -48,6 +48,8 @@ pub struct Db {
     owner: Arc<lease::Owner>,
     /// The one sender whose reels this handle can see; `None` sees everyone's.
     library: Option<Arc<str>>,
+    /// Whose reel was processed last.
+    served: Arc<Mutex<String>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -61,6 +63,14 @@ pub enum InsertOutcome {
     Updated(i64),
     /// Already stored, and its note has no room for the new words.
     NoteFull(i64),
+}
+
+impl InsertOutcome {
+    pub fn id(self) -> i64 {
+        match self {
+            Self::Inserted(id) | Self::Duplicate(id) | Self::Updated(id) | Self::NoteFull(id) => id,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -166,6 +176,7 @@ impl Db {
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
             owner: Arc::new(lease::Owner::new(path)),
+            served: Arc::default(),
             library: None,
         })
     }
@@ -441,6 +452,51 @@ impl Db {
         Ok(changed > 0)
     }
 
+    /// The caption found behind a link. One that came with the reel stays.
+    pub fn set_caption(&self, id: i64, caption: &str) -> anyhow::Result<()> {
+        self.lock().execute(
+            "UPDATE reels SET caption = ?2 WHERE id = ?1 AND trim(caption) = ''",
+            params![id, truncate(caption.trim(), MAX_TEXT)],
+        )?;
+        Ok(())
+    }
+
+    /// Counts one more reel from this person on this day. False if that is over
+    /// the limit. Kept apart from the reels, so deleting them does not reset it.
+    pub fn charge(&self, sender_id: &str, day: i64, limit: u32) -> anyhow::Result<bool> {
+        let key = quota_key(sender_id);
+        self.write(|tx| {
+            let stored: Option<String> = tx
+                .query_row("SELECT value FROM kv WHERE key = ?1", [&key], |r| r.get(0))
+                .optional()?;
+            let used = stored
+                .as_deref()
+                .and_then(|v| v.split_once(':'))
+                .filter(|(d, _)| *d == day.to_string())
+                .and_then(|(_, n)| n.parse::<u32>().ok())
+                .unwrap_or(0);
+            if used >= limit {
+                return Ok(false);
+            }
+            put_pairs(tx, &[(&key, &format!("{day}:{}", used + 1))])?;
+            Ok(true)
+        })
+    }
+
+    /// Everything kept about one person: reels, stored messages and their count
+    /// for the day. The caller removes the files.
+    pub fn forget(&self, sender_id: &str) -> anyhow::Result<Deleted> {
+        let (deleted, purged) = self.write(|tx| {
+            let ids = query_ids(tx, "SELECT id FROM reels WHERE sender_id = ?1", [sender_id])?;
+            let (deleted, purged) = delete_reels(tx, &ids)?;
+            tx.execute("DELETE FROM kv WHERE key = ?1", [quota_key(sender_id)])?;
+            // Their searches and commands too, which belong to no reel.
+            Ok((deleted, purged + purge_message(tx, sender_id)?))
+        })?;
+        self.flush_deleted(deleted.count + purged);
+        Ok(deleted)
+    }
+
     /// Replaces transcript, summary, tags, keywords and places and marks the reel ready.
     /// Keeps a locked category. Returns false if the reel no longer exists.
     pub fn save_extraction(
@@ -523,22 +579,25 @@ impl Db {
         })
     }
 
-    /// Takes the oldest due job and leases it; an expired lease, or one held by a
-    /// process that has gone, makes it due again.
+    /// Takes a due job and leases it. People take turns, each with their oldest
+    /// reel, so that one who shares fifty does not hold up another who shares
+    /// one. An expired lease, or one held by a process that has gone, makes a job
+    /// due again.
     pub fn claim_job(&self, now: i64, lease_secs: i64) -> anyhow::Result<Option<Job>> {
         self.owner.hold().context("cannot take the lease lock")?;
+        let mut served = self.served.lock().unwrap_or_else(PoisonError::into_inner);
         // One write transaction, so two claimers can never get the same job.
         self.write(|tx| {
             self.reap(tx)?;
             let job = tx
                 .query_row(
                     "UPDATE jobs SET attempts = attempts + 1, lease_until = ?2, lease_owner = ?3
-                      WHERE id = (SELECT id FROM jobs
-                                   WHERE run_at <= ?1
-                                     AND (lease_until IS NULL OR lease_until <= ?1)
-                                   ORDER BY id LIMIT 1)
+                      WHERE id = (SELECT j.id FROM jobs j JOIN reels r ON r.id = j.reel_id
+                                   WHERE j.run_at <= ?1
+                                     AND (j.lease_until IS NULL OR j.lease_until <= ?1)
+                                   ORDER BY r.sender_id <= ?4, r.sender_id, j.id LIMIT 1)
                      RETURNING id, reel_id, attempts",
-                    params![now, now.saturating_add(lease_secs), self.owner.id],
+                    params![now, now.saturating_add(lease_secs), self.owner.id, *served],
                     |r| {
                         Ok(Job {
                             id: r.get(0)?,
@@ -548,6 +607,13 @@ impl Db {
                     },
                 )
                 .optional()?;
+            if let Some(job) = &job {
+                *served = tx.query_row(
+                    "SELECT sender_id FROM reels WHERE id = ?1",
+                    [job.reel_id],
+                    |r| r.get(0),
+                )?;
+            }
             Ok(job)
         })
     }
@@ -605,7 +671,8 @@ impl Db {
                 })
             } else {
                 tx.execute(
-                    "UPDATE reels SET status = 'failed'
+                    "UPDATE reels SET status = 'failed',
+                            category = CASE WHEN category_locked THEN category ELSE 'missed' END
                       WHERE id = (SELECT reel_id FROM jobs WHERE id = ?1)",
                     [job_id],
                 )?;
@@ -1208,6 +1275,10 @@ fn close_job(tx: &Transaction<'_>, job_id: i64) -> anyhow::Result<Closed> {
     })
 }
 
+fn quota_key(sender_id: &str) -> String {
+    format!("quota:{sender_id}")
+}
+
 fn put_pairs(tx: &Transaction<'_>, pairs: &[(&str, &str)]) -> anyhow::Result<()> {
     for (key, value) in pairs {
         tx.execute(
@@ -1219,6 +1290,7 @@ fn put_pairs(tx: &Transaction<'_>, pairs: &[(&str, &str)]) -> anyhow::Result<()>
     Ok(())
 }
 
+/// Drops the stored webhooks that quote this message id, or this person's id.
 fn purge_message(tx: &Transaction<'_>, message_id: &str) -> anyhow::Result<usize> {
     if message_id.is_empty() {
         return Ok(0);

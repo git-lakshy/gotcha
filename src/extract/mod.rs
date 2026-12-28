@@ -1,5 +1,7 @@
 pub mod claude;
 pub mod heuristic;
+pub mod local;
+mod prompt;
 
 use std::collections::HashSet;
 
@@ -21,6 +23,7 @@ pub trait Extractor: Send + Sync {
 pub fn build_extractor(config: &Config) -> anyhow::Result<std::sync::Arc<dyn Extractor>> {
     Ok(match config.llm_provider {
         LlmProvider::Anthropic => std::sync::Arc::new(claude::ClaudeExtractor::new(config)?),
+        LlmProvider::Local => std::sync::Arc::new(local::LocalExtractor::new(config)?),
         LlmProvider::Heuristic => std::sync::Arc::new(heuristic::HeuristicExtractor),
     })
 }
@@ -30,7 +33,7 @@ const MAX_TAGS: usize = 20;
 const MAX_TAG: usize = 60;
 const MAX_KEYWORDS: usize = 48;
 const MAX_KEYWORD: usize = 60;
-const MAX_PLACES: usize = 10;
+const MAX_PLACES: usize = 15;
 const MAX_PLACE_NAME: usize = 120;
 const MAX_REGION: usize = 80;
 

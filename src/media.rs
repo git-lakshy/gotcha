@@ -4,6 +4,7 @@
 use std::{ffi::OsString, path::Path, process::Stdio, time::Duration};
 
 use anyhow::anyhow;
+use futures_util::{StreamExt, stream};
 use tokio::{
     io::{AsyncRead, AsyncReadExt},
     process::Command,
@@ -30,6 +31,8 @@ const MAX_COMPRESS_SECS: f64 = 900.0;
 /// Frames are spread over at most this much, whatever the header claims.
 const MAX_SPREAD_SECS: f64 = 900.0;
 const MAX_FRAMES: u32 = 60;
+/// ffmpeg processes at once: seeking to each frame beats decoding everything.
+const FRAMES_AT_ONCE: usize = 4;
 const MAX_FRAME_BYTES: usize = 8 * 1024 * 1024;
 const STDERR_TAIL: usize = 1024;
 
@@ -204,7 +207,7 @@ async fn read_tail(mut reader: impl AsyncRead + Unpin) -> Result<Vec<u8>, StageE
     }
 }
 
-async fn run(
+pub(crate) async fn run(
     program: &str,
     args: Vec<OsString>,
     limit: usize,
@@ -401,14 +404,17 @@ pub async fn extract_frames(
         if !container.is_image() {
             let known = info.duration_secs.is_finite() && info.duration_secs > 0.0;
             let span = info.duration_secs.min(MAX_SPREAD_SECS);
-            for i in 0..count {
-                // Middle of each slice; one per second when the length is unknown.
-                let at = if known {
-                    span * (f64::from(i) + 0.5) / f64::from(count)
-                } else {
-                    f64::from(i)
-                };
-                match grab_frame(container, input, Some(at), max_side).await {
+            // Middle of each slice; one per second when the length is unknown.
+            let grabs: Vec<_> = (0..count)
+                .map(|i| match known {
+                    true => span * (f64::from(i) + 0.5) / f64::from(count),
+                    false => f64::from(i),
+                })
+                .map(|at| grab_frame(container, input, Some(at), max_side))
+                .collect();
+            let mut grabs = stream::iter(grabs).buffered(FRAMES_AT_ONCE);
+            while let Some(grabbed) = grabs.next().await {
+                match grabbed {
                     Ok(jpeg) if !jpeg.is_empty() => {
                         if frames.last() != Some(&jpeg) {
                             frames.push(jpeg);

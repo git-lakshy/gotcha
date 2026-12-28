@@ -60,14 +60,14 @@ fn admits(app: &App, sender: &str, recipient: &str) -> bool {
             return false;
         }
     }
-    if app.config.allowed_senders.contains(sender) {
+    if app.config.allows(sender) {
         return true;
     }
     if first_time(app, format!("sender {sender}")) {
         // Debug formatting escapes anything odd in the id.
         tracing::warn!(
             sender = ?truncate(sender, 64),
-            "ignoring a sender who is not allowed; to allow them, add this id to ALLOWED_SENDER_IDS in .env and restart"
+            "ignoring a sender who is not allowed; to allow them, add this id to ALLOWED_SENDER_IDS in .env, or set OPEN_SIGNUP=true to let everyone in, and restart"
         );
     }
     false
@@ -160,7 +160,7 @@ pub fn ingest(app: &App, body: &[u8]) -> anyhow::Result<(Vec<Outgoing>, bool)> {
     }
     if fresh && !taken_back {
         // Before the events: an unsend among them purges this copy too.
-        let kept = only_senders(body, |sender| app.config.allowed_senders.contains(sender));
+        let kept = only_senders(body, |sender| app.config.allows(sender));
         app.db.store_raw_event(&kept, now())?;
     }
 
@@ -232,6 +232,8 @@ fn handle(app: &App, event: InboundEvent) -> anyhow::Result<Vec<Outgoing>> {
             let reply =
                 if reel.source_url.is_none() && reel.caption.is_empty() && reel.note.is_empty() {
                     replies::NOTHING_TO_SAVE.to_string()
+                } else if !within_limit(app, &sender)? {
+                    replies::daily_limit(app.config.daily_limit)
                 } else {
                     save_media(app, &reel)?
                 };
@@ -262,6 +264,15 @@ fn handle(app: &App, event: InboundEvent) -> anyhow::Result<Vec<Outgoing>> {
     }
 }
 
+/// Counts one more reel for the day. People listed by the operator have no limit.
+fn within_limit(app: &App, sender: &str) -> anyhow::Result<bool> {
+    if app.config.allowed_senders.contains(sender) {
+        return Ok(true);
+    }
+    app.db
+        .charge(sender, now() / 86_400, app.config.daily_limit)
+}
+
 fn save_media(app: &App, reel: &NewReel) -> anyhow::Result<String> {
     let url = reel.source_url.as_deref();
     Ok(match app.db.insert_reel(reel)? {
@@ -273,7 +284,8 @@ fn save_media(app: &App, reel: &NewReel) -> anyhow::Result<String> {
                 }
                 // A page rather than a media file: it is kept as a link.
                 Some(u)
-                    if links::lasting(u).is_some()
+                    if app.services.opener.is_none()
+                        && links::lasting(u).is_some()
                         && reel.caption.is_empty()
                         && reel.note.is_empty() =>
                 {
@@ -292,10 +304,7 @@ fn already_saved(
     url: Option<&str>,
     with_note: bool,
 ) -> anyhow::Result<String> {
-    let (InsertOutcome::Inserted(id)
-    | InsertOutcome::Duplicate(id)
-    | InsertOutcome::Updated(id)
-    | InsertOutcome::NoteFull(id)) = outcome;
+    let id = outcome.id();
     let reel = app.db.get_reel(id)?;
     let updated = matches!(outcome, InsertOutcome::Updated(_));
     let failed = reel
@@ -339,6 +348,10 @@ fn save_links(
 ) -> anyhow::Result<String> {
     let mut lines = Vec::new();
     for (index, link) in (0u32..).zip(found.into_iter().take(MAX_LINKS_PER_MESSAGE)) {
+        if !within_limit(app, sender)? {
+            lines.push(replies::daily_limit(app.config.daily_limit));
+            break;
+        }
         let outcome = app.db.insert_reel(&NewReel {
             sender_id: sender.to_string(),
             message_id: message_id.to_string(),
@@ -350,12 +363,15 @@ fn save_links(
         lines.push(match outcome {
             InsertOutcome::Inserted(id) => {
                 app.work.notify_one();
-                format!("Saved #{id}.")
+                match app.services.opener {
+                    Some(_) => format!("Saved #{id}, processing."),
+                    None => format!("Saved #{id}."),
+                }
             }
             seen => already_saved(app, seen, Some(&link), !note.is_empty())?,
         });
     }
-    if note.is_empty() {
+    if note.is_empty() && app.services.opener.is_none() {
         lines.push(replies::LINK_TIP.to_string());
     }
     Ok(lines.join("\n"))
@@ -371,7 +387,7 @@ fn run_command(app: &App, sender: &str, command: Command) -> anyhow::Result<Vec<
         Command::Recent => {
             let reels = db.recent(replies::MAX_RESULTS as u32, 0)?;
             if reels.is_empty() {
-                "Nothing saved yet. Share a reel with me.".to_string()
+                replies::WELCOME.to_string()
             } else {
                 replies::list("Latest:", &reels)
             }
@@ -389,9 +405,9 @@ fn run_command(app: &App, sender: &str, command: Command) -> anyhow::Result<Vec<
         Command::Category(category) => {
             let reels = db.by_category(category, replies::MAX_RESULTS as u32 + 1)?;
             if reels.is_empty() {
-                format!("Nothing in {} yet.", category.as_str())
+                format!("Nothing in {} yet.", category.label())
             } else {
-                replies::list(&format!("{}:", category.as_str()), &reels)
+                replies::list(&format!("{}:", category.label()), &reels)
             }
         }
         Command::Places(None) => replies::places(&reels_with_places(db)?),
@@ -408,6 +424,15 @@ fn run_command(app: &App, sender: &str, command: Command) -> anyhow::Result<Vec<
         Command::Info(id) => db
             .get_reel(id)?
             .map_or_else(|| no_reel(id), |r| replies::info(&r, now())),
+        Command::Forget(false) => replies::forget_check(db.stats()?.total),
+        Command::Forget(true) => {
+            let deleted = app.db.forget(sender)?;
+            files::remove_deleted(&app.config.data_dir, &deleted);
+            format!(
+                "Deleted {} reels and everything else I kept about you.",
+                deleted.count
+            )
+        }
         Command::Delete(id) => {
             let deleted = db.delete_reel(id)?;
             if deleted.count == 0 {
@@ -419,7 +444,7 @@ fn run_command(app: &App, sender: &str, command: Command) -> anyhow::Result<Vec<
         }
         Command::Recat(id, category) => {
             if db.set_category(id, category)? {
-                format!("#{id} is now {}.", category.as_str())
+                format!("#{id} is now {}.", category.label())
             } else {
                 no_reel(id)
             }
@@ -465,7 +490,9 @@ fn search(db: &Db, query: &str) -> anyhow::Result<String> {
         },
         replies::MAX_RESULTS as u32 + 1,
     )?;
-    Ok(if reels.is_empty() {
+    Ok(if reels.is_empty() && db.recent(1, 0)?.is_empty() {
+        replies::WELCOME.to_string()
+    } else if reels.is_empty() {
         format!(
             "Nothing saved matches \"{}\". Try fewer words, or type recent.",
             reply_line(query, 60)

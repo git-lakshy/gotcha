@@ -9,10 +9,12 @@ pub enum Category {
     Learning,
     Entertainment,
     Other,
+    /// Nothing the reel holds says what it is about, or it could not be opened.
+    Missed,
 }
 
 impl Category {
-    pub const ALL: [Category; 8] = [
+    pub const ALL: [Category; 9] = [
         Self::Food,
         Self::Travel,
         Self::Shopping,
@@ -21,6 +23,7 @@ impl Category {
         Self::Learning,
         Self::Entertainment,
         Self::Other,
+        Self::Missed,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -33,6 +36,15 @@ impl Category {
             Self::Learning => "learning",
             Self::Entertainment => "entertainment",
             Self::Other => "other",
+            Self::Missed => "missed",
+        }
+    }
+
+    /// How a reply names it; `as_str` is what a person types.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Missed => "missed this",
+            other => other.as_str(),
         }
     }
 

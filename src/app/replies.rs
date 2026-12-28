@@ -3,7 +3,7 @@
 
 use crate::{
     db::Stats,
-    types::{Reel, ReelStatus},
+    types::{Category, Reel, ReelStatus},
 };
 
 use super::{
@@ -20,12 +20,17 @@ const MORE: &str = "More not shown; add words to narrow it down.";
 pub const HELP: &str = "Share a reel with me and I file it. Then type what you remember, like chowmein or goa beach.\n\
 recent: latest saves\n\
 food, travel, shopping, fitness, tech, learning, entertainment, other\n\
+missed: the ones I could not place\n\
 places [city]\n\
 info <id>, send <id>\n\
 recat <id> <category>\n\
 delete <id>\n\
 stats\n\
-web: see it all on a page";
+web: see it all on a page\n\
+forget me: delete everything you saved";
+
+pub const WELCOME: &str = "Nothing saved yet. Share a reel with me: I watch it, note what and where it is, \
+and find it again when you type what you remember.";
 
 pub const NO_WEB: &str =
     "The web page is not set up: the server needs PUBLIC_BASE_URL. Try recent instead.";
@@ -39,7 +44,16 @@ pub fn web_link(base: &str, token: &str) -> String {
 pub const UNSUPPORTED: &str =
     "I can't read that kind of message. Share a reel, paste an Instagram link, or type help.";
 
+/// Only said when links are not opened (`OPEN_LINKS`).
 pub const LINK_TIP: &str = "Tip: I can't open Instagram links, so send a few words with one (what, where) to find it later.";
+
+pub fn daily_limit(limit: u32) -> String {
+    format!("Not saved: that is more than {limit} reels today. Send it again tomorrow.")
+}
+
+pub fn forget_check(total: u64) -> String {
+    format!("This deletes all {total} reels you saved, for good. To go ahead, type forget me yes.")
+}
 
 pub const NOTHING_TO_SAVE: &str = "Instagram sent no video or caption for that one, so nothing was saved. \
 Try pasting its link with a few words about it.";
@@ -75,7 +89,7 @@ pub fn entry(reel: &Reel) -> String {
     let mut out = format!(
         "#{} {} - {}",
         reel.id,
-        reel.category.as_str(),
+        reel.category.label(),
         describe(reel, SUMMARY_BYTES)
     );
     if let Some(link) = link_of(reel) {
@@ -115,7 +129,7 @@ fn age(created_at: i64, now: i64) -> String {
 }
 
 pub fn info(reel: &Reel, now: i64) -> String {
-    let mut lines = vec![format!("#{} {}", reel.id, reel.category.as_str())];
+    let mut lines = vec![format!("#{} {}", reel.id, reel.category.label())];
     lines.push(describe(reel, 300));
     if !reel.tags.is_empty() {
         lines.push(format!("Tags: {}", reply_line(&reel.tags.join(", "), 150)));
@@ -150,7 +164,7 @@ pub fn stats(stats: &Stats) -> String {
         out.push_str(&format!("\n{} could not be processed.", stats.failed));
     }
     for (category, count) in stats.by_category.iter().filter(|(_, n)| *n > 0) {
-        out.push_str(&format!("\n{}: {count}", category.as_str()));
+        out.push_str(&format!("\n{}: {count}", category.label()));
     }
     ellipsize(&out, MAX_REPLY_BYTES)
 }
@@ -179,6 +193,12 @@ pub fn places(reels: &[Reel]) -> String {
 }
 
 pub fn processed(reel: &Reel, caption_only: bool) -> String {
+    if reel.category == Category::Missed {
+        return format!(
+            "Missed this one: I couldn't tell what #{0} is about. To file it, type recat {0} and a category, like food.",
+            reel.id
+        );
+    }
     let mut out = format!("Filed {}", entry(reel));
     if caption_only {
         out.push_str("\n(I couldn't read the video, so this is from the text only.)");
@@ -187,13 +207,15 @@ pub fn processed(reel: &Reel, caption_only: bool) -> String {
 }
 
 pub fn gave_up(id: i64) -> String {
-    format!("I couldn't process #{id}. It is still saved; try info {id}.")
+    format!(
+        "Missed this one: I couldn't open #{id}, and no words came with it. Send it again with a few words about it."
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::types::{Category, Place};
+    use crate::types::Place;
 
     fn reel(id: i64, summary: &str, url: Option<&str>) -> Reel {
         Reel {
@@ -238,6 +260,7 @@ mod tests {
             places(&reels),
             processed(&reels[0], true),
             HELP.to_string(),
+            WELCOME.to_string(),
         ] {
             assert!(text.len() <= MAX_REPLY_BYTES, "{} {text}", text.len());
         }

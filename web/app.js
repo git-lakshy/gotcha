@@ -20,6 +20,7 @@
 
   let category = '', query = '', offset = 0, asked = 0, places = [], picked = null, shown = [];
   const PAGE = 24;
+  const label = (name) => (name === 'missed' ? 'missed this' : name);
 
   class Expired extends Error {}
 
@@ -109,7 +110,7 @@
     const move = element('select');
     move.setAttribute('aria-label', `Category of reel ${reel.id}`);
     for (const name of categories) {
-      const option = element('option', '', name);
+      const option = element('option', '', label(name));
       option.value = name;
       option.selected = name === reel.category;
       move.append(option);
@@ -119,7 +120,7 @@
       try {
         await api(`reels/${reel.id}`, { method: 'PATCH', body: JSON.stringify({ category: move.value }) });
         reel.category = move.value;
-        status.textContent = `#${reel.id} is now ${move.value}.`;
+        status.textContent = `#${reel.id} is now ${label(move.value)}.`;
         if (category && category !== move.value) {
           item.remove();
           offset -= 1;
@@ -315,7 +316,7 @@
       const me = await (await api('me')).json();
       categories = me.categories;
       $('.expires').textContent = `Link works until ${new Intl.DateTimeFormat(undefined, { weekday: 'short', hour: 'numeric', minute: '2-digit' }).format(me.expires_at * 1000)}`;
-      chips.replaceChildren(chip('', 'All'), ...categories.map((name) => chip(name, name)));
+      chips.replaceChildren(chip('', 'All'), ...categories.map((name) => chip(name, label(name))));
       library.hidden = false;
       await Promise.all([loadReels(), loadPlaces()]);
     } catch (error) {

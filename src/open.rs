@@ -1,0 +1,161 @@
+//! Finds the video and the caption behind a pasted Instagram link.
+//!
+//! yt-dlp only looks the page up. The video itself is then fetched like any
+//! other media, by `download`, with its host list, address check and size cap.
+//! No account is used, so only public reels open.
+
+use std::{ffi::OsString, time::Duration};
+
+use anyhow::anyhow;
+use async_trait::async_trait;
+
+use crate::{error::StageError, media};
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Opened {
+    /// The video, or the picture of a photo post.
+    pub media_url: Option<String>,
+    pub caption: String,
+}
+
+#[async_trait]
+pub trait LinkOpener: Send + Sync {
+    /// `link` has the form `links::instagram_link` returns.
+    async fn open(&self, link: &str) -> Result<Opened, StageError>;
+}
+
+const TIMEOUT: Duration = Duration::from_secs(60);
+const MAX_OUTPUT: usize = 256 * 1024;
+
+pub struct YtDlp;
+
+#[derive(serde::Deserialize)]
+struct Page {
+    url: Option<String>,
+    description: Option<String>,
+    thumbnail: Option<String>,
+}
+
+fn args(link: &str) -> Vec<OsString> {
+    [
+        "--ignore-config",
+        "--no-cache-dir",
+        "--no-playlist",
+        "--no-warnings",
+        "--use-extractors",
+        "instagram",
+        "--socket-timeout",
+        "15",
+        // The first video of a post with several.
+        "--playlist-items",
+        "1",
+        // A photo post still has a caption and a picture.
+        "--ignore-no-formats-error",
+        "--format",
+        "b[ext=mp4]/b",
+        "--print",
+        "%(.{url,description,thumbnail})j",
+        "--",
+        link,
+    ]
+    .into_iter()
+    .map(OsString::from)
+    .collect()
+}
+
+fn parse(out: &[u8]) -> Result<Opened, StageError> {
+    let line = out.split(|b| *b == b'\n').next().unwrap_or_default();
+    let page: Page = serde_json::from_slice(line)
+        .map_err(|_| StageError::Transient(anyhow!("the link opener gave no usable answer")))?;
+    let filled = |s: Option<String>| s.filter(|s| !s.trim().is_empty());
+    let opened = Opened {
+        media_url: filled(page.url).or(filled(page.thumbnail)),
+        caption: filled(page.description).unwrap_or_default(),
+    };
+    if opened == Opened::default() {
+        return Err(StageError::Permanent(anyhow!("the post is empty")));
+    }
+    Ok(opened)
+}
+
+/// What yt-dlp says when the post is private, deleted or never existed. Being
+/// asked to slow down looks similar and is worth another try.
+fn is_gone(message: &str) -> bool {
+    let message = message.to_lowercase();
+    let busy = ["rate-limit", "rate limit", "429", "timed out"];
+    let gone = [
+        "empty media response",
+        "not available",
+        "private",
+        "no video in this post",
+        "404",
+        "unsupported url",
+    ];
+    !busy.iter().any(|s| message.contains(s)) && gone.iter().any(|s| message.contains(s))
+}
+
+#[async_trait]
+impl LinkOpener for YtDlp {
+    async fn open(&self, link: &str) -> Result<Opened, StageError> {
+        match media::run("yt-dlp", args(link), MAX_OUTPUT, TIMEOUT).await {
+            Ok(out) => parse(&out),
+            Err(e) if is_gone(&e.to_string()) => Err(StageError::Permanent(anyhow!(
+                "the post is private, deleted or needs a login"
+            ))),
+            Err(e) => Err(StageError::Transient(anyhow!(
+                "could not open the link: {e}"
+            ))),
+        }
+    }
+}
+
+/// Whether yt-dlp can be run here.
+pub async fn available() -> bool {
+    let version = media::run(
+        "yt-dlp",
+        vec!["--ignore-config".into(), "--version".into()],
+        4096,
+        Duration::from_secs(20),
+    );
+    version.await.is_ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_a_reel_a_photo_and_nothing() {
+        let reel = parse(b"{\"url\":\"https://x.fbcdn.net/v.mp4\",\"description\":\"Momos\",\"thumbnail\":\"https://x.fbcdn.net/t.jpg\"}\n").unwrap();
+        assert_eq!(reel.media_url.as_deref(), Some("https://x.fbcdn.net/v.mp4"));
+        assert_eq!(reel.caption, "Momos");
+        let photo =
+            parse(b"{\"thumbnail\":\"https://x.fbcdn.net/t.jpg\",\"description\":null}\n{}\n")
+                .unwrap();
+        assert_eq!(
+            photo.media_url.as_deref(),
+            Some("https://x.fbcdn.net/t.jpg")
+        );
+        assert!(!parse(b"{}").unwrap_err().is_transient());
+        assert!(parse(b"").unwrap_err().is_transient());
+    }
+
+    #[test]
+    fn tells_gone_from_busy() {
+        assert!(is_gone(
+            "ERROR: [Instagram] A: Instagram sent an empty media response."
+        ));
+        assert!(!is_gone(
+            "Requested content is not available, rate-limit reached or login required"
+        ));
+        assert!(!is_gone("Unable to download webpage: timed out"));
+        assert!(!is_gone("cannot run yt-dlp"));
+    }
+
+    #[test]
+    fn the_link_can_only_be_a_link() {
+        let args = args("--exec=evil");
+        let at = args.iter().position(|a| a == "--").unwrap();
+        assert_eq!(args.len(), at + 2);
+    }
+}

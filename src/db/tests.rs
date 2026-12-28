@@ -404,7 +404,12 @@ fn stats_counts() {
     );
     assert_eq!(
         stats.by_category,
-        vec![(Category::Food, 2), (Category::Other, 2)]
+        vec![
+            (Category::Food, 2),
+            (Category::Other, 1),
+            // The one that failed.
+            (Category::Missed, 1)
+        ]
     );
 }
 

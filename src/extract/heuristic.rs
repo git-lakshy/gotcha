@@ -180,7 +180,7 @@ fn contains(haystack: &str, phrase: &str) -> bool {
 }
 
 fn categorise(primary: &str, speech: &str) -> Category {
-    let mut best = (Category::Other, 0usize);
+    let mut best = (Category::Missed, 0usize);
     for (category, list) in CATEGORIES {
         // What the author wrote counts double what was said in the audio.
         let score: usize = list
@@ -419,7 +419,7 @@ mod tests {
             ("Grammar lesson for your exam", Category::Learning),
             ("so funny 😂 #comedy", Category::Entertainment),
             ("दिल्ली के मोमोज", Category::Food),
-            ("", Category::Other),
+            ("", Category::Missed),
         ] {
             assert_eq!(run(caption, "").category, category, "{caption}");
         }
@@ -429,7 +429,7 @@ mod tests {
     fn words_are_matched_whole() {
         // "art", "eat" and "ai" hide inside these.
         let out = run("Start of a great chair, rainy capital", "");
-        assert_eq!(out.category, Category::Other);
+        assert_eq!(out.category, Category::Missed);
         assert!(out.keywords.is_empty(), "{:?}", out.keywords);
     }
 
