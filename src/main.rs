@@ -10,6 +10,7 @@ use cli::{Cli, Command};
 use reel_bot::app::text;
 
 fn main() -> ExitCode {
+    hide_from_helpers();
     let cli = Cli::parse();
     // Before the runtime starts: this changes the process environment.
     if let Err(e) = load_env_file() {
@@ -33,6 +34,18 @@ fn main() -> ExitCode {
         Err(e) => {
             eprintln!("error: {}", text::redact_queries(&format!("{e:#}")));
             ExitCode::FAILURE
+        }
+    }
+}
+
+/// ffmpeg and yt-dlp read what strangers made and run as the same user. This keeps
+/// them from reading the keys out of this process.
+fn hide_from_helpers() {
+    #[cfg(target_os = "linux")]
+    {
+        use rustix::process::{DumpableBehavior, set_dumpable_behavior};
+        if let Err(e) = set_dumpable_behavior(DumpableBehavior::NotDumpable) {
+            eprintln!("warning: other programs of this user can read its memory: {e}");
         }
     }
 }

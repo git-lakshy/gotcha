@@ -59,14 +59,31 @@ fn who(app: &App, sender: &str, recipient: &str) -> Who {
     Who::Stranger
 }
 
+/// Today's.
+fn invitation(sender: &str) -> Fingerprint {
+    let day = (now() / 86_400).to_string();
+    Fingerprint::new(&["invited", sender, &day])
+}
+
+/// Whether nothing this person writes today would change anything. Reading it would
+/// only use up requests, which spam must not take from everybody else.
+pub(super) fn is_settled(app: &App, sender: &str) -> anyhow::Result<bool> {
+    if app.config.allows(sender) {
+        return Ok(false);
+    }
+    if app.config.waitlist_url.is_none() {
+        return Ok(lock(&app.strangers).contains(&format!("sender {sender}")));
+    }
+    seen::contains(&app.db, &invitation(sender))
+}
+
 /// The way in for somebody who is not allowed, once a day. Without `WAITLIST_URL`
 /// they get no reply at all.
 fn invite(app: &App, sender: &str) -> anyhow::Result<Option<Outgoing>> {
     let Some(url) = &app.config.waitlist_url else {
         return Ok(None);
     };
-    let day = (now() / 86_400).to_string();
-    let print = Fingerprint::new(&["invited", sender, &day]);
+    let print = invitation(sender);
     if seen::contains(&app.db, &print)? {
         return Ok(None);
     }
@@ -295,26 +312,29 @@ fn within_limit(app: &App, sender: &str) -> anyhow::Result<bool> {
         .charge(sender, now() / 86_400, app.config.daily_limit)
 }
 
-/// Saving is silent. The answer is about what could not be kept.
+/// A reel that is new gets no reply here: the worker says what became of it.
 fn save_media(app: &App, reel: &NewReel) -> anyhow::Result<Option<String>> {
     match app.db.insert_reel(reel)? {
         InsertOutcome::Inserted(_) => {
             app.work.notify_one();
             Ok(None)
         }
-        seen => save_again(app, seen, reel.source_url.as_deref()),
+        seen => already_saved(app, seen, reel.source_url.as_deref(), !reel.note.is_empty()),
     }
 }
 
-fn save_again(
+fn already_saved(
     app: &App,
     outcome: InsertOutcome,
     url: Option<&str>,
+    with_note: bool,
 ) -> anyhow::Result<Option<String>> {
     let id = outcome.id();
-    let updated = matches!(outcome, InsertOutcome::Updated(_));
     let reel = app.db.get_reel(id)?;
-    let failed = reel.is_some_and(|r| r.status == ReelStatus::Failed);
+    let updated = matches!(outcome, InsertOutcome::Updated(_));
+    let failed = reel
+        .as_ref()
+        .is_some_and(|r| r.status == ReelStatus::Failed);
     // Sharing a reel that failed again brings a link that still works, and new
     // words give it something to be filed by.
     if failed && (url.is_some() || updated) {
@@ -328,11 +348,20 @@ fn save_again(
             return Ok(None);
         }
     }
-    if updated {
-        app.work.notify_one();
-    }
-    let full = matches!(outcome, InsertOutcome::NoteFull(_));
-    Ok(full.then(|| replies::note_full(id)))
+    Ok(Some(match outcome {
+        InsertOutcome::Updated(_) => {
+            app.work.notify_one();
+            if with_note {
+                format!("Added your note to #{id}.")
+            } else {
+                format!("Already saved as #{id}.")
+            }
+        }
+        InsertOutcome::NoteFull(_) => {
+            format!("Already saved as #{id}. Its note is full, so I couldn't add that.")
+        }
+        _ => format!("Already saved as #{id}."),
+    }))
 }
 
 fn save_links(
@@ -358,7 +387,7 @@ fn save_links(
         })?;
         match outcome {
             InsertOutcome::Inserted(_) => app.work.notify_one(),
-            seen => lines.extend(save_again(app, seen, Some(&link))?),
+            seen => lines.extend(already_saved(app, seen, Some(&link), !note.is_empty())?),
         }
     }
     Ok((!lines.is_empty()).then(|| lines.join("\n")))

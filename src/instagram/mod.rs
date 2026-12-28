@@ -36,8 +36,8 @@ pub struct Listed {
 pub trait Inbox: Send + Sync {
     /// Keeps what was read here apart from what was read elsewhere.
     fn name(&self) -> &'static str;
-    /// The ones with the newest messages.
-    async fn conversations(&self) -> Result<Vec<Conversation>, StageError>;
+    /// The ones with the newest messages, with `since` at least back to that time.
+    async fn conversations(&self, since: Option<&str>) -> Result<Vec<Conversation>, StageError>;
     /// What people wrote in a conversation lately, oldest first.
     async fn messages(&self, conversation: &str) -> Result<Vec<Listed>, StageError>;
 }

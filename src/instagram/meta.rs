@@ -252,7 +252,7 @@ impl Inbox for Meta {
         "meta"
     }
 
-    async fn conversations(&self) -> Result<Vec<Conversation>, StageError> {
+    async fn conversations(&self, _since: Option<&str>) -> Result<Vec<Conversation>, StageError> {
         let query = [
             ("platform", "instagram"),
             ("fields", "id,updated_time"),
@@ -1032,7 +1032,7 @@ mod tests {
                 .await;
         }
         let client = Meta::new(&server.uri(), Secret::new("t0ken")).unwrap();
-        let conversations = client.conversations().await.unwrap();
+        let conversations = client.conversations(None).await.unwrap();
         assert_eq!(conversations.len(), 1, "an id that is a path is dropped");
         let listed = client.messages(&conversations[0].id).await.unwrap();
         let events: Vec<_> = listed
