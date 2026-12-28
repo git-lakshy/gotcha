@@ -9,7 +9,7 @@ use crate::{
     config::{Config, WorkersAi},
     error::StageError,
     media,
-    models::ModelServer,
+    models::{Key, ModelServer},
 };
 
 #[async_trait]
@@ -42,7 +42,7 @@ impl CloudWhisper {
     pub fn new(cloud: &WorkersAi) -> anyhow::Result<Self> {
         Ok(Self(ModelServer::new(
             &cloud.base_url,
-            Some(cloud.token.clone()),
+            Key::Bearer(cloud.token.clone()),
             Duration::from_secs(3 * 60),
         )?))
     }

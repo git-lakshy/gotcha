@@ -27,7 +27,7 @@ use reel_bot::{
         background::{self, TokenRefresher},
         files, server, worker,
     },
-    config::{Config, Secret},
+    config::{Config, LlmProvider, Secret},
     db::Db,
     download::{Downloaded, Fetcher, MediaType},
     error::StageError,
@@ -35,6 +35,7 @@ use reel_bot::{
     geocode::Geocoder,
     instagram::{Messenger, client::RefreshedToken},
     open::{LinkOpener, Opened},
+    routes::Route,
     transcribe::{NoTranscriber, Transcriber},
     types::{Category, ExtractedPlace, Extraction, ExtractionInput, ReelStatus, now},
 };
@@ -201,6 +202,16 @@ fn build_harness(
     wrap: impl Fn(Arc<dyn Extractor>) -> Arc<dyn Extractor>,
     transcriber: Arc<dyn Transcriber>,
 ) -> Harness {
+    harness_on(change, |rules| {
+        vec![Route::new("test", wrap(rules), transcriber.clone())]
+    })
+}
+
+/// With these models side by side. They are given the keyword rules to build on.
+fn harness_on(
+    change: impl Fn(&mut Vec<(&'static str, String)>),
+    routes: impl Fn(Arc<dyn Extractor>) -> Vec<Route>,
+) -> Harness {
     let dir = tempfile::tempdir().unwrap();
     let data = dir.path().join("data");
     let mut pairs = settings(&data);
@@ -225,15 +236,15 @@ fn build_harness(
         during: Mutex::default(),
     });
     let opener = Arc::new(FakeOpener::default());
+    let rules = || build_extractor(&LlmProvider::Heuristic, &config).unwrap();
     let services = Services {
         opener: config
             .open_links
             .then(|| opener.clone() as Arc<dyn LinkOpener>),
         messenger: Some(messenger.clone()),
         fetcher: fetcher.clone(),
-        extractor: wrap(build_extractor(&config).unwrap()),
-        fallback: build_extractor(&config).unwrap(),
-        transcriber,
+        routes: routes(rules()),
+        fallback: rules(),
     };
     let app = App::new(config, db, services);
     Harness {
@@ -339,7 +350,7 @@ impl Harness {
     }
 
     async fn work(&self) -> Vec<String> {
-        while worker::run_one(&self.app).await.unwrap() {}
+        while worker::run_one(&self.app, 0).await.unwrap() {}
         self.messenger.take()
     }
 
@@ -787,7 +798,7 @@ async fn a_panic_or_a_failed_reply_does_not_stop_the_worker() {
     h.deliver(OWNER, reel("m1", "1", "first")).await;
     h.deliver(OWNER, reel("m2", "2", "second")).await;
     *h.messenger.failing.lock().unwrap() = true;
-    while worker::run_one(&h.app).await.unwrap() {}
+    while worker::run_one(&h.app, 0).await.unwrap() {}
     let statuses: Vec<ReelStatus> = [1, 2]
         .map(|id| h.app.db.get_reel(id).unwrap().unwrap().status)
         .to_vec();
@@ -1670,7 +1681,7 @@ async fn b16_a_requeued_reel_is_not_reported_as_failed() {
     *h.fetcher.during.lock().unwrap() = Some(Box::new(move || {
         db.requeue(1).unwrap();
     }));
-    assert!(worker::run_one(&h.app).await.unwrap());
+    assert!(worker::run_one(&h.app, 0).await.unwrap());
     let said = h.messenger.take();
     assert!(said.is_empty(), "{said:?}");
     // The new job still runs and reports.
@@ -1869,7 +1880,7 @@ async fn b10_a_running_job_does_not_write_back_unsent_words() {
     *h.fetcher.during.lock().unwrap() = Some(Box::new(move || {
         app.db.delete_by_message(OWNER, "m1").unwrap();
     }));
-    assert!(worker::run_one(&h.app).await.unwrap());
+    assert!(worker::run_one(&h.app, 0).await.unwrap());
     assert!(!format!("{:?}", h.get(1)).contains("zebraword"));
     let said = h.work().await;
     assert!(said[0].contains("what #1 is about"), "{said:?}");
@@ -2398,7 +2409,7 @@ async fn a_used_up_allowance_puts_reels_off_instead_of_guessing() {
     h.deliver(OWNER, reel("m1", "1", "best chowmein")).await;
     // More often than a failing job may be tried.
     for i in 0..8 {
-        assert!(worker::run_one(&h.app).await.unwrap());
+        assert!(worker::run_one(&h.app, 0).await.unwrap());
         let said = h.messenger.take();
         if i == 0 {
             assert!(said[0].contains("within a day"), "{said:?}");
@@ -2411,4 +2422,147 @@ async fn a_used_up_allowance_puts_reels_off_instead_of_guessing() {
     assert!(said[0].starts_with("Filed #1 "), "{said:?}");
     assert_eq!(h.get(1).summary, "seen the next day");
     assert_eq!(h.fetcher.urls.lock().unwrap().len(), 1, "downloaded once");
+}
+
+/// Answers with its name, unless it is told to fail. Can wait for the other model.
+struct Model {
+    name: &'static str,
+    failure: fn() -> Option<StageError>,
+    meet: Option<Arc<tokio::sync::Barrier>>,
+    asked: Arc<Mutex<Vec<&'static str>>>,
+}
+
+#[async_trait]
+impl Extractor for Model {
+    async fn extract(&self, _input: ExtractionInput<'_>) -> Result<Extraction, StageError> {
+        self.asked.lock().unwrap().push(self.name);
+        if let Some(meet) = &self.meet {
+            meet.wait().await;
+        }
+        match (self.failure)() {
+            Some(error) => Err(error),
+            None => Ok(Extraction {
+                category: Category::Food,
+                summary: format!("seen by {}", self.name),
+                tags: vec![],
+                keywords: vec![],
+                places: vec![],
+            }),
+        }
+    }
+}
+
+type Asked = Arc<Mutex<Vec<&'static str>>>;
+
+fn two_models(
+    a: fn() -> Option<StageError>,
+    b: fn() -> Option<StageError>,
+    meet: Option<Arc<tokio::sync::Barrier>>,
+) -> (Harness, Asked) {
+    let asked = Asked::default();
+    let h = harness_on(
+        |_| {},
+        |_| {
+            [("a", a), ("b", b)]
+                .map(|(name, failure)| {
+                    let model = Model {
+                        name,
+                        failure,
+                        meet: meet.clone(),
+                        asked: asked.clone(),
+                    };
+                    Route::new(name, Arc::new(model), Arc::new(NoTranscriber))
+                })
+                .into()
+        },
+    );
+    (h, asked)
+}
+
+fn used_up() -> Option<StageError> {
+    let error = std::io::Error::other("used up").into();
+    Some(StageError::Later(now() + 3600, error))
+}
+
+#[tokio::test]
+async fn a_used_up_model_is_left_alone_while_the_other_works() {
+    let (h, asked) = two_models(used_up, || None, None);
+    for i in 1..=3 {
+        h.deliver(OWNER, reel(&format!("m{i}"), &format!("{i}"), "momos"))
+            .await;
+    }
+    let said = h.work().await;
+    assert_eq!(said.len(), 3, "{said:?}");
+    assert!(said.iter().all(|s| s.starts_with("Filed #")), "{said:?}");
+    assert_eq!(h.get(3).summary, "seen by b");
+    assert_eq!(*asked.lock().unwrap(), ["a", "b", "b", "b"]);
+}
+
+#[tokio::test]
+async fn a_reel_waits_only_when_every_model_is_used_up() {
+    let (h, _) = two_models(used_up, used_up, None);
+    h.deliver(OWNER, reel("m1", "1", "momos")).await;
+    let said = h.work().await;
+    assert!(said[0].contains("within a day"), "{said:?}");
+    assert_eq!(h.get(1).status, ReelStatus::Pending);
+    assert!(h.app.db.claim_job(now() + 3000, 60).unwrap().is_none());
+    assert!(h.app.db.claim_job(now() + 3700, 60).unwrap().is_some());
+}
+
+#[tokio::test]
+async fn a_model_that_fails_is_covered_at_once() {
+    let down = || Some(StageError::transient(std::io::Error::other("503")));
+    let (h, _) = two_models(down, || None, None);
+    h.deliver(OWNER, reel("m1", "1", "momos")).await;
+    let said = h.work().await;
+    assert!(said[0].starts_with("Filed #1 food"), "{said:?}");
+    assert_eq!(h.get(1).summary, "seen by b");
+}
+
+#[tokio::test]
+async fn two_models_work_at_the_same_time() {
+    // Each answers only once the other has been asked too.
+    let meet = Arc::new(tokio::sync::Barrier::new(2));
+    let (h, asked) = two_models(|| None, || None, Some(meet));
+    for i in 1..=2 {
+        h.deliver(OWNER, reel(&format!("m{i}"), &format!("{i}"), "momos"))
+            .await;
+    }
+    let both = async { tokio::try_join!(worker::run_one(&h.app, 0), worker::run_one(&h.app, 1)) };
+    let done = tokio::time::timeout(std::time::Duration::from_secs(30), both).await;
+    assert_eq!(
+        done.expect("one waited for the other").unwrap(),
+        (true, true)
+    );
+    let mut asked = asked.lock().unwrap().clone();
+    asked.sort_unstable();
+    assert_eq!(asked, ["a", "b"]);
+}
+
+#[tokio::test]
+async fn a_reel_queued_again_waits_for_the_worker_on_it() {
+    let (h, _) = two_models(|| None, || None, None);
+    h.deliver(OWNER, reel("m1", "1", "momos")).await;
+    let other = h.app.clone();
+    let taken = Arc::new(Mutex::new(None));
+    let seen = taken.clone();
+    *h.fetcher.during.lock().unwrap() = Some(Box::new(move || {
+        other.db.requeue(1).unwrap();
+        let app = other.clone();
+        // The second worker, on a thread of its own.
+        *seen.lock().unwrap() = Some(
+            std::thread::spawn(move || {
+                tokio::runtime::Runtime::new()
+                    .unwrap()
+                    .block_on(worker::run_one(&app, 1))
+                    .unwrap()
+            })
+            .join()
+            .unwrap(),
+        );
+    }));
+    assert!(worker::run_one(&h.app, 0).await.unwrap());
+    assert_eq!(*taken.lock().unwrap(), Some(false), "taken by both");
+    assert!(worker::run_one(&h.app, 1).await.unwrap(), "still queued");
+    assert_eq!(h.get(1).status, ReelStatus::Ready);
 }

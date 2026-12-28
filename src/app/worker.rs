@@ -16,13 +16,11 @@ use crate::{
     db::Job,
     download::MediaType,
     error::StageError,
-    media,
-    types::{
-        Category, ExtractedPlace, Extraction, ExtractionInput, Reel, ReelStatus, now, truncate,
-    },
+    media, routes,
+    types::{Category, ExtractedPlace, Extraction, ExtractionInput, Reel, ReelStatus, now},
 };
 
-use super::{App, bot, files, links, replies, stopped, text::one_line};
+use super::{App, bot, files, links, lock, replies, stopped, text::one_line};
 
 pub const MAX_ATTEMPTS: u32 = 5;
 /// The longest one attempt may run: a 10 minute download, a few minutes each of
@@ -39,7 +37,6 @@ const MIN_FRAMES: f64 = 8.0;
 const MAX_FRAMES: f64 = 40.0;
 const FRAMES_PER_PICTURE: usize = 2;
 const FRAME_MAX_SIDE: u32 = 640;
-const MAX_TRANSCRIPT_BYTES: usize = 20_000;
 
 pub fn retry_delay(attempts: u32) -> Option<i64> {
     match attempts {
@@ -74,15 +71,37 @@ fn db_error(e: anyhow::Error) -> StageError {
     StageError::Transient(e)
 }
 
-pub async fn run_one(app: &Arc<App>) -> anyhow::Result<bool> {
-    let Some(job) = app.db.claim_job(now(), LEASE_SECS)? else {
+/// Marks a reel as being worked on until dropped.
+struct Busy<'a>(&'a App, i64);
+
+impl Drop for Busy<'_> {
+    fn drop(&mut self) {
+        lock(&self.0.busy).remove(&self.1);
+    }
+}
+
+fn claim(app: &App) -> anyhow::Result<Option<(Job, Busy<'_>)>> {
+    // Held across the claim, so that no other worker can take the same reel.
+    let mut busy = lock(&app.busy);
+    let Some(job) = app.db.claim_job_except(now(), LEASE_SECS, &busy)? else {
+        return Ok(None);
+    };
+    busy.insert(job.reel_id);
+    Ok(Some((job, Busy(app, job.reel_id))))
+}
+
+/// `home` is the route to try first.
+pub async fn run_one(app: &Arc<App>, home: usize) -> anyhow::Result<bool> {
+    let Some((job, _busy)) = claim(app)? else {
         return Ok(false);
     };
-    run_job(app, job).await?;
+    // There may be more for the next worker.
+    app.work.notify_one();
+    run_job(app, job, home).await?;
     Ok(true)
 }
 
-pub async fn run_job(app: &Arc<App>, job: Job) -> anyhow::Result<()> {
+pub async fn run_job(app: &Arc<App>, job: Job, home: usize) -> anyhow::Result<()> {
     let before = app.db.get_reel(job.reel_id)?;
 
     // A job that keeps killing the process would otherwise be retried for ever.
@@ -92,7 +111,7 @@ pub async fn run_job(app: &Arc<App>, job: Job) -> anyhow::Result<()> {
         let task_app = Arc::clone(app);
         let mut task = AbortOnDrop(tokio::spawn(async move {
             let last = job.attempts >= MAX_ATTEMPTS;
-            tokio::time::timeout(JOB_TIMEOUT, attempt(&task_app, job, last))
+            tokio::time::timeout(JOB_TIMEOUT, attempt(&task_app, job, home, last))
                 .await
                 .unwrap_or_else(|_| Err(StageError::transient(anyhow!("timed out"))))
         }));
@@ -105,9 +124,9 @@ pub async fn run_job(app: &Arc<App>, job: Job) -> anyhow::Result<()> {
     settle(app, job, before.as_ref(), result).await
 }
 
-pub async fn run(app: Arc<App>, mut shutdown: watch::Receiver<bool>) {
+pub async fn run(app: Arc<App>, home: usize, mut shutdown: watch::Receiver<bool>) {
     while !*shutdown.borrow() {
-        let step = run_one(&app);
+        let step = run_one(&app, home);
         tokio::pin!(step);
         let worked = tokio::select! {
             worked = &mut step => worked,
@@ -299,63 +318,49 @@ async fn download(app: &App, reel: &Reel, url: &str) -> Result<Option<String>, S
     Ok(Some(rel))
 }
 
-async fn transcribe(
-    app: &App,
-    video: &Path,
-    info: &media::MediaInfo,
-) -> Result<String, StageError> {
-    // Not the system's temporary directory: speech is as private as the video.
-    let dir =
-        files::temp_dir(&app.config.data_dir, app.db.owner_id()).map_err(StageError::transient)?;
-    let wav = dir.path().join("audio.wav");
-    if !media::extract_audio(video, info, &wav).await? {
-        return Ok(String::new());
-    }
-    let text = app.services.transcriber.transcribe(&wav).await?;
-    Ok(truncate(text.trim(), MAX_TRANSCRIPT_BYTES).to_string())
-}
-
 fn frame_count(duration_secs: f64) -> u32 {
     (duration_secs / SECS_PER_FRAME)
         .ceil()
         .clamp(MIN_FRAMES, MAX_FRAMES) as u32
 }
 
-struct Seen {
+#[derive(Default)]
+struct Media {
     pictures: Vec<Vec<u8>>,
     /// One frame on its own.
     thumbnail: Option<Vec<u8>>,
-    transcript: String,
+    /// The sound as WAV, in a directory that goes when this does.
+    speech: Option<(tempfile::TempDir, PathBuf)>,
 }
 
-/// Losing the transcript is not an error on the last try.
-async fn analyse(app: &App, video: &Path, last: bool) -> Result<Seen, StageError> {
+async fn take_apart(app: &App, video: &Path) -> Result<Media, StageError> {
     let info = media::probe(video).await?;
     let frames = |count, per_picture| {
         media::extract_frames(video, &info, count, per_picture, FRAME_MAX_SIDE)
     };
-    let hear = async {
-        if !info.has_audio {
-            return Ok(String::new());
-        }
-        match transcribe(app, video, &info).await {
-            Err(e) if e.worth_waiting(last) => Err(e),
+    let sound = async {
+        // Not the system's temporary directory: speech is as private as the video.
+        let dir = files::temp_dir(&app.config.data_dir, app.db.owner_id())
+            .map_err(StageError::transient)?;
+        let wav = dir.path().join("audio.wav");
+        match media::extract_audio(video, &info, &wav).await {
+            Ok(found) => Ok(found.then_some((dir, wav))),
+            Err(e) if e.is_transient() => Err(e),
             Err(e) => {
-                tracing::warn!(error = %app.redact(e), "continuing without a transcript");
-                Ok(String::new())
+                tracing::warn!(error = %app.redact(e), "continuing without the sound");
+                Ok(None)
             }
-            text => text,
         }
     };
-    let (pictures, thumbnail, transcript) = tokio::try_join!(
+    let (pictures, thumbnail, speech) = tokio::try_join!(
         frames(frame_count(info.duration_secs), FRAMES_PER_PICTURE),
         frames(1, 1),
-        hear
+        sound
     )?;
-    Ok(Seen {
+    Ok(Media {
         pictures,
         thumbnail: thumbnail.into_iter().next(),
-        transcript,
+        speech,
     })
 }
 
@@ -451,7 +456,7 @@ fn save(
 
 /// One go at a job. An error is returned to be retried, or when nothing at all
 /// can be made of the reel. `last` turns retryable failures into fallbacks.
-async fn attempt(app: &App, job: Job, last: bool) -> Result<Done, StageError> {
+async fn attempt(app: &App, job: Job, home: usize, last: bool) -> Result<Done, StageError> {
     let Some(mut reel) = app.db.get_reel(job.reel_id).map_err(db_error)? else {
         return Ok(Done::Gone);
     };
@@ -499,13 +504,13 @@ async fn attempt(app: &App, job: Job, last: bool) -> Result<Done, StageError> {
     }
 
     let mut frames = Vec::new();
-    let mut transcript = String::new();
+    let mut speech = None;
     let mut thumbnail = None;
     if let Some(rel) = &video {
-        match analyse(app, &data.join(rel), last).await {
-            Ok(seen) => {
-                (frames, transcript) = (seen.pictures, seen.transcript);
-                if let Some(frame) = &seen.thumbnail {
+        match take_apart(app, &data.join(rel)).await {
+            Ok(found) => {
+                (frames, speech) = (found.pictures, found.speech);
+                if let Some(frame) = &found.thumbnail {
                     thumbnail = write_thumbnail(app, reel.id, frame).await;
                 }
                 if thumbnail.is_some()
@@ -521,10 +526,6 @@ async fn attempt(app: &App, job: Job, last: bool) -> Result<Done, StageError> {
             Err(e) => problem = Some(e),
         }
     }
-    if transcript.is_empty() {
-        transcript.clone_from(&reel.transcript);
-    }
-
     // The video may be gone by the time a reel is processed again (new words, or
     // words taken back). The stored thumbnail still shows what it was.
     if frames.is_empty()
@@ -536,7 +537,8 @@ async fn attempt(app: &App, job: Job, last: bool) -> Result<Done, StageError> {
     }
 
     let nothing = frames.is_empty()
-        && [&reel.caption, &reel.note, &transcript]
+        && speech.is_none()
+        && [&reel.caption, &reel.note, &reel.transcript]
             .iter()
             .all(|t| t.trim().is_empty());
     if nothing {
@@ -553,7 +555,7 @@ async fn attempt(app: &App, job: Job, last: bool) -> Result<Done, StageError> {
                 "there is no video or text to analyse"
             )));
         }
-        save(app, &reel, &transcript, &bare_extraction(&reel))?;
+        save(app, &reel, &reel.transcript, &bare_extraction(&reel))?;
         return Ok(Done::Silent);
     }
 
@@ -563,8 +565,25 @@ async fn attempt(app: &App, job: Job, last: bool) -> Result<Done, StageError> {
     let input = ExtractionInput {
         caption: &reel.caption,
         note: &reel.note,
-        transcript: &transcript,
+        transcript: &reel.transcript,
         frames: &frames,
+    };
+    let mut heard = String::new();
+    let watched = routes::watch(
+        &app.services.routes,
+        home,
+        input,
+        speech.as_ref().map(|(_, wav)| wav.as_path()),
+        &mut heard,
+        last,
+        |e| app.redact(e),
+    )
+    .await;
+    // What was heard before still counts when there is no sound this time.
+    let transcript = if heard.is_empty() {
+        reel.transcript.clone()
+    } else {
+        heard
     };
     let caption_only = problem.is_some() || frames.is_empty();
     let file = |extraction: Extraction, caption_only| -> Result<Done, StageError> {
@@ -579,7 +598,7 @@ async fn attempt(app: &App, job: Job, last: bool) -> Result<Done, StageError> {
             Done::Gone
         })
     };
-    let error = match app.services.extractor.extract(input).await {
+    let error = match watched {
         Ok(extraction) => return file(extraction, caption_only),
         Err(e) if e.worth_waiting(last) => return Err(e),
         Err(e) => e,
@@ -593,6 +612,10 @@ async fn attempt(app: &App, job: Job, last: bool) -> Result<Done, StageError> {
     }
     tracing::warn!(reel = reel.id, error = %app.redact(&error), "extraction failed; using keyword rules");
     // The rules cannot look at pictures.
+    let input = ExtractionInput {
+        transcript: &transcript,
+        ..input
+    };
     match app.services.fallback.extract(input).await {
         Ok(extraction) => file(extraction, true),
         Err(_) => {

@@ -10,9 +10,9 @@ use serde_json::{Value, json};
 
 use super::{Extractor, heuristic, prompt};
 use crate::{
-    config::{Config, LlmProvider},
+    config::{Config, WorkersAi},
     error::StageError,
-    models::ModelServer,
+    models::{Key, ModelServer},
     types::{Extraction, ExtractionInput},
 };
 
@@ -27,22 +27,22 @@ pub struct LocalExtractor {
 
 impl LocalExtractor {
     pub fn new(config: &Config) -> anyhow::Result<Self> {
-        let server = match (&config.llm_provider, &config.workers_ai) {
-            (LlmProvider::Cloudflare, Some(cloud)) => {
-                ModelServer::new(&cloud.base_url, Some(cloud.token.clone()), TIMEOUT)
-            }
-            _ => ModelServer::new(
-                config
-                    .llm_base_url
-                    .as_deref()
-                    .context("LLM_PROVIDER=local needs LLM_BASE_URL")?,
-                config.llm_api_key.clone(),
-                TIMEOUT,
-            ),
-        }?;
+        let base = config
+            .llm_base_url
+            .as_deref()
+            .context("LLM_PROVIDER=local needs LLM_BASE_URL")?;
+        let key = config.llm_api_key.clone().map_or(Key::None, Key::Bearer);
         Ok(Self {
-            server,
+            server: ModelServer::new(base, key, TIMEOUT)?,
             model: config.llm_model.clone(),
+        })
+    }
+
+    pub fn workers_ai(cloud: &WorkersAi) -> anyhow::Result<Self> {
+        let key = Key::Bearer(cloud.token.clone());
+        Ok(Self {
+            server: ModelServer::new(&cloud.base_url, key, TIMEOUT)?,
+            model: cloud.model.clone(),
         })
     }
 

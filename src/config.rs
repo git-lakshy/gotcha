@@ -21,14 +21,28 @@ impl std::fmt::Debug for Secret {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LlmProvider {
     Anthropic,
+    /// Google's Gemini, free up to a number of requests a day.
+    Gemini,
     /// Cloudflare Workers AI, free up to a daily allowance.
     Cloudflare,
     /// A vision model on this machine or its container network.
     Local,
     Heuristic,
+}
+
+impl LlmProvider {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Anthropic => "claude",
+            Self::Gemini => "gemini",
+            Self::Cloudflare => "workers ai",
+            Self::Local => "local model",
+            Self::Heuristic => "keyword rules",
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -46,6 +60,14 @@ pub struct InstagramConfig {
 pub struct WorkersAi {
     pub base_url: String,
     pub token: Secret,
+    pub model: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct GeminiConfig {
+    pub base_url: String,
+    pub api_key: Secret,
+    pub model: String,
 }
 
 #[derive(Debug, Clone)]
@@ -62,9 +84,11 @@ pub struct Config {
     pub daily_limit: u32,
     /// Look up the video behind a pasted Instagram link.
     pub open_links: bool,
-    pub llm_provider: LlmProvider,
+    /// All of them work at the same time and stand in for each other.
+    pub providers: Vec<LlmProvider>,
     pub anthropic_api_key: Option<Secret>,
     pub workers_ai: Option<WorkersAi>,
+    pub gemini: Option<GeminiConfig>,
     /// For `Local`, when the server asks for a key.
     pub llm_api_key: Option<Secret>,
     pub llm_base_url: Option<String>,
@@ -124,31 +148,58 @@ impl Config {
                 Some(WorkersAi {
                     base_url,
                     token: Secret(token),
+                    model: get("WORKERS_AI_MODEL")
+                        .unwrap_or_else(|| "@cf/google/gemma-4-26b-a4b-it".into()),
                 })
             }
             _ => bail!("set both WORKERS_AI_ACCOUNT and WORKERS_AI_TOKEN, or neither"),
         };
-        let llm_provider = match get("LLM_PROVIDER")
-            .map(|v| v.to_ascii_lowercase())
-            .as_deref()
+        let gemini = get("GEMINI_API_KEY").map(|key| GeminiConfig {
+            base_url: get("GEMINI_BASE_URL")
+                .map(trim_slash)
+                .unwrap_or_else(|| "https://generativelanguage.googleapis.com/v1beta".into()),
+            api_key: Secret(key),
+            model: get("GEMINI_MODEL").unwrap_or_else(|| "gemini-3.5-flash-lite".into()),
+        });
+
+        let has_keys = [
+            (LlmProvider::Cloudflare, workers_ai.is_some()),
+            (LlmProvider::Gemini, gemini.is_some()),
+            (LlmProvider::Anthropic, anthropic_api_key.is_some()),
+        ];
+        let mut providers = Vec::new();
+        for name in get("LLM_PROVIDER")
+            .unwrap_or_default()
+            .to_ascii_lowercase()
+            .split(',')
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
         {
-            Some("anthropic") => LlmProvider::Anthropic,
-            Some("cloudflare") => LlmProvider::Cloudflare,
-            Some("local") => LlmProvider::Local,
-            Some("heuristic") => LlmProvider::Heuristic,
-            None if anthropic_api_key.is_some() => LlmProvider::Anthropic,
-            None if workers_ai.is_some() => LlmProvider::Cloudflare,
-            None => LlmProvider::Heuristic,
-            Some(_) => bail!("LLM_PROVIDER must be cloudflare, anthropic, local or heuristic"),
-        };
-        if llm_provider == LlmProvider::Anthropic && anthropic_api_key.is_none() {
-            bail!("LLM_PROVIDER=anthropic needs ANTHROPIC_API_KEY");
+            let provider = match name {
+                "cloudflare" => LlmProvider::Cloudflare,
+                "gemini" => LlmProvider::Gemini,
+                "anthropic" => LlmProvider::Anthropic,
+                "local" => LlmProvider::Local,
+                "heuristic" => LlmProvider::Heuristic,
+                _ => bail!(
+                    "LLM_PROVIDER takes cloudflare, gemini, anthropic, local or heuristic, separated by commas"
+                ),
+            };
+            if has_keys.contains(&(provider, false)) {
+                bail!("LLM_PROVIDER names {name}, which has no key set");
+            }
+            if provider == LlmProvider::Local && get("LLM_BASE_URL").is_none() {
+                bail!("LLM_PROVIDER=local needs LLM_BASE_URL");
+            }
+            if !providers.contains(&provider) {
+                providers.push(provider);
+            }
         }
-        if llm_provider == LlmProvider::Cloudflare && workers_ai.is_none() {
-            bail!("LLM_PROVIDER=cloudflare needs WORKERS_AI_ACCOUNT and WORKERS_AI_TOKEN");
+        if providers.is_empty() {
+            providers.extend(has_keys.iter().filter(|(_, set)| *set).map(|(p, _)| *p));
         }
-        if llm_provider == LlmProvider::Local && get("LLM_BASE_URL").is_none() {
-            bail!("LLM_PROVIDER=local needs LLM_BASE_URL");
+        if providers.is_empty() {
+            providers.push(LlmProvider::Heuristic);
         }
 
         let instagram = match (
@@ -220,16 +271,11 @@ impl Config {
                 Some(v) => v.parse().context("DAILY_LIMIT must be a number")?,
             },
             open_links: flag("OPEN_LINKS", true)?,
-            llm_model: get("LLM_MODEL").unwrap_or_else(|| {
-                match llm_provider {
-                    LlmProvider::Cloudflare => "@cf/google/gemma-4-26b-a4b-it",
-                    _ => "claude-haiku-5-5",
-                }
-                .into()
-            }),
-            llm_provider,
+            llm_model: get("LLM_MODEL").unwrap_or_else(|| "claude-haiku-5-5".into()),
+            providers,
             anthropic_api_key,
             workers_ai,
+            gemini,
             llm_api_key: get("LLM_API_KEY").map(Secret),
             llm_base_url: get("LLM_BASE_URL").map(trim_slash),
             llm_effort: get("LLM_EFFORT").unwrap_or_else(|| "low".into()),
@@ -275,7 +321,7 @@ mod tests {
         assert!(c.allowed_senders.is_empty());
         assert!(c.api_token.is_none() && c.instagram.is_none());
         assert!(!c.allows("1"), "nobody is let in by default");
-        assert_eq!(c.llm_provider, LlmProvider::Heuristic);
+        assert_eq!(c.providers, [LlmProvider::Heuristic]);
         assert_eq!(c.llm_model, "claude-haiku-5-5");
     }
 
@@ -289,18 +335,27 @@ mod tests {
         assert!(load(&[("LLM_PROVIDER", "anthropic")]).is_err());
         assert!(load(&[("LLM_PROVIDER", "local")]).is_err());
         assert!(load(&[("LLM_PROVIDER", "cloudflare")]).is_err());
+        assert!(load(&[("LLM_PROVIDER", "gemini,heuristic")]).is_err());
         assert!(load(&[("WORKERS_AI_TOKEN", "t")]).is_err());
         assert!(load(&[("WORKERS_AI_TOKEN", "t"), ("WORKERS_AI_ACCOUNT", "../me")]).is_err());
         let account = "0123456789abcdef0123456789abcdef";
         let c = load(&[("WORKERS_AI_TOKEN", "t"), ("WORKERS_AI_ACCOUNT", account)]).unwrap();
-        assert_eq!(c.llm_provider, LlmProvider::Cloudflare);
-        assert!(c.llm_model.starts_with("@cf/"));
+        assert_eq!(c.providers, [LlmProvider::Cloudflare]);
         assert!(
             c.workers_ai
                 .unwrap()
                 .base_url
                 .ends_with(&format!("/{account}/ai"))
         );
+        let both = [
+            ("WORKERS_AI_TOKEN", "t"),
+            ("WORKERS_AI_ACCOUNT", account),
+            ("GEMINI_API_KEY", "g"),
+        ];
+        let c = load(&both).unwrap();
+        assert_eq!(c.providers, [LlmProvider::Cloudflare, LlmProvider::Gemini]);
+        let c = load(&[&both[..], &[("LLM_PROVIDER", " Gemini ")]].concat()).unwrap();
+        assert_eq!(c.providers, [LlmProvider::Gemini]);
         assert!(load(&[("DAILY_LIMIT", "-1")]).is_err());
     }
 

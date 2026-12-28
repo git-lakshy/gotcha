@@ -1,4 +1,5 @@
 pub mod claude;
+pub mod gemini;
 pub mod heuristic;
 pub mod local;
 mod prompt;
@@ -20,13 +21,20 @@ pub trait Extractor: Send + Sync {
     async fn extract(&self, input: ExtractionInput<'_>) -> Result<Extraction, StageError>;
 }
 
-pub fn build_extractor(config: &Config) -> anyhow::Result<std::sync::Arc<dyn Extractor>> {
-    Ok(match config.llm_provider {
-        LlmProvider::Anthropic => std::sync::Arc::new(claude::ClaudeExtractor::new(config)?),
-        LlmProvider::Cloudflare | LlmProvider::Local => {
-            std::sync::Arc::new(local::LocalExtractor::new(config)?)
+pub fn build_extractor(
+    provider: &LlmProvider,
+    config: &Config,
+) -> anyhow::Result<std::sync::Arc<dyn Extractor>> {
+    Ok(match (provider, &config.workers_ai) {
+        (LlmProvider::Anthropic, _) => std::sync::Arc::new(claude::ClaudeExtractor::new(config)?),
+        (LlmProvider::Cloudflare, Some(cloud)) => {
+            std::sync::Arc::new(local::LocalExtractor::workers_ai(cloud)?)
         }
-        LlmProvider::Heuristic => std::sync::Arc::new(heuristic::HeuristicExtractor),
+        (LlmProvider::Local, _) => std::sync::Arc::new(local::LocalExtractor::new(config)?),
+        (LlmProvider::Heuristic, _) => std::sync::Arc::new(heuristic::HeuristicExtractor),
+        (LlmProvider::Cloudflare, None) | (LlmProvider::Gemini, _) => {
+            anyhow::bail!("{} has no key set", provider.name())
+        }
     })
 }
 
@@ -175,13 +183,19 @@ mod tests {
             Config::from_lookup(move |k| pairs.iter().find(|p| p.0 == k).map(|p| p.1.to_string()))
                 .unwrap()
         };
-        assert!(build_extractor(&config(&[])).is_ok());
-        assert!(build_extractor(&config(&[("ANTHROPIC_API_KEY", "k")])).is_ok());
+        assert!(build_extractor(&LlmProvider::Heuristic, &config(&[])).is_ok());
         assert!(
-            build_extractor(&config(&[
-                ("ANTHROPIC_API_KEY", "k"),
-                ("LLM_EFFORT", "turbo")
-            ]))
+            build_extractor(
+                &LlmProvider::Anthropic,
+                &config(&[("ANTHROPIC_API_KEY", "k")])
+            )
+            .is_ok()
+        );
+        assert!(
+            build_extractor(
+                &LlmProvider::Anthropic,
+                &config(&[("ANTHROPIC_API_KEY", "k"), ("LLM_EFFORT", "turbo")])
+            )
             .is_err()
         );
     }

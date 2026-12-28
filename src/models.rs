@@ -11,10 +11,16 @@ use crate::{config::Secret, error::StageError, types::now};
 const MAX_REPLY_BYTES: usize = 1024 * 1024;
 const DAY: i64 = 24 * 60 * 60;
 
+pub enum Key {
+    None,
+    Bearer(Secret),
+    Header(&'static str, Secret),
+}
+
 pub struct ModelServer {
     client: reqwest::Client,
     base: String,
-    key: Option<Secret>,
+    key: Key,
 }
 
 /// Reels may cross this machine or a container network unencrypted, nothing wider.
@@ -33,22 +39,38 @@ fn check(base: &str) -> anyhow::Result<()> {
     }
 }
 
-/// Workers AI hands out a new allowance at midnight UTC.
-fn next_allowance(now: i64) -> i64 {
-    now - now.rem_euclid(DAY) + DAY + 60
+/// Just after the next time it is this hour, UTC.
+fn next(hour: i64, now: i64) -> i64 {
+    let into_day = (now - hour * 60 * 60).rem_euclid(DAY);
+    now - into_day + DAY + 60
+}
+
+/// When a refused request may be made again, if a day's allowance is what ran out.
+fn new_allowance(body: &str, now: i64) -> Option<i64> {
+    if body.contains("daily free allocation") {
+        // Workers AI: midnight UTC.
+        Some(next(0, now))
+    } else if body.contains("PerDay") {
+        // Gemini: midnight Pacific, which is this in winter and an hour sooner in summer.
+        Some(next(8, now))
+    } else {
+        None
+    }
 }
 
 fn refusal(status: u16, body: &[u8]) -> StageError {
-    let used_up = status == 429
-        && String::from_utf8_lossy(body)
-            .to_ascii_lowercase()
-            .contains("daily free allocation");
-    if used_up {
-        return StageError::Later(
-            next_allowance(now()),
-            anyhow!("today's free model allowance is used up"),
-        );
+    let body = String::from_utf8_lossy(body);
+    if status == 429
+        && let Some(at) = new_allowance(&body, now())
+    {
+        return StageError::Later(at, anyhow!("today's free allowance is used up"));
     }
+    // Gemini reports a bad key as a bad request.
+    let status = if body.contains("API_KEY_INVALID") {
+        401
+    } else {
+        status
+    };
     let error = match status {
         401 | 403 => anyhow!("the model server answered {status}: is its key right?"),
         _ => anyhow!("the model server answered {status}"),
@@ -62,7 +84,7 @@ fn refusal(status: u16, body: &[u8]) -> StageError {
 }
 
 impl ModelServer {
-    pub fn new(base: &str, key: Option<Secret>, timeout: Duration) -> anyhow::Result<Self> {
+    pub fn new(base: &str, key: Key, timeout: Duration) -> anyhow::Result<Self> {
         check(base)?;
         Ok(Self {
             client: reqwest::Client::builder()
@@ -78,8 +100,10 @@ impl ModelServer {
 
     pub async fn post(&self, path: &str, body: &Value) -> Result<Value, StageError> {
         let mut request = self.client.post(format!("{}{path}", self.base)).json(body);
-        if let Some(key) = &self.key {
-            request = request.bearer_auth(key.expose());
+        match &self.key {
+            Key::None => {}
+            Key::Bearer(key) => request = request.bearer_auth(key.expose()),
+            Key::Header(name, key) => request = request.header(*name, key.expose()),
         }
         let mut response = request
             .send()
@@ -138,8 +162,22 @@ mod tests {
             panic!("should wait");
         };
         assert!(at > before && at <= before + DAY + 60);
-        assert_eq!(next_allowance(DAY * 3), DAY * 4 + 60);
-        assert_eq!(next_allowance(DAY * 3 + 86_399), DAY * 4 + 60);
+        assert_eq!(next(0, DAY * 3), DAY * 4 + 60);
+        assert_eq!(next(0, DAY * 3 + 86_399), DAY * 4 + 60);
+        // Gemini's day begins at 08:00.
+        let per_day = "GenerateRequestsPerDayPerProjectPerModel-FreeTier";
+        let hour = 60 * 60;
+        assert_eq!(
+            new_allowance(per_day, DAY * 3),
+            Some(DAY * 3 + 8 * hour + 60)
+        );
+        assert_eq!(
+            new_allowance(per_day, DAY * 3 + 9 * hour),
+            Some(DAY * 4 + 8 * hour + 60)
+        );
+        let per_minute = b"GenerateRequestsPerMinutePerProjectPerModel-FreeTier";
+        assert!(matches!(refusal(429, per_minute), StageError::Transient(_)));
+        assert!(refusal(400, b"API_KEY_INVALID").is_transient());
         // Busy is not used up.
         let busy = refusal(429, b"Capacity temporarily exceeded, please try again.");
         assert!(matches!(busy, StageError::Transient(_)));

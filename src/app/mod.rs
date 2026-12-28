@@ -25,7 +25,7 @@ use tokio::{
 
 use crate::{
     config::Config, db::Db, download::Fetcher, extract::Extractor, instagram::Messenger,
-    open::LinkOpener, transcribe::Transcriber,
+    open::LinkOpener, routes::Route,
 };
 
 pub const LIST_PAGE: u32 = 200;
@@ -36,11 +36,11 @@ pub struct Services {
     pub fetcher: Arc<dyn Fetcher>,
     /// Absent when links are not to be opened; they are then kept as links.
     pub opener: Option<Arc<dyn LinkOpener>>,
-    pub extractor: Arc<dyn Extractor>,
-    /// Keyword rules, used when `extractor` has failed for good, so that an API
+    /// One worker runs for each.
+    pub routes: Vec<Route>,
+    /// Keyword rules, used when every route has failed for good, so that an API
     /// outage or a bad key cannot leave a reel unfiled.
     pub fallback: Arc<dyn Extractor>,
-    pub transcriber: Arc<dyn Transcriber>,
 }
 
 pub struct App {
@@ -55,6 +55,9 @@ pub struct App {
     /// Makes "was this message handled?" and handling it one step.
     events: Mutex<()>,
     strangers: Mutex<HashSet<String>>,
+    /// Reels a worker is on. One that is queued again meanwhile has a new job,
+    /// which must wait until the old one is done.
+    busy: Mutex<HashSet<i64>>,
     deliveries: Mutex<JoinSet<()>>,
     /// Video compression is heavy; one at a time also stops two requests
     /// writing the same cache file.
@@ -101,6 +104,7 @@ impl App {
             places: Notify::new(),
             events: Mutex::new(()),
             strangers: Mutex::new(HashSet::new()),
+            busy: Mutex::new(HashSet::new()),
             deliveries: Mutex::new(JoinSet::new()),
             compress: Semaphore::new(1),
         })
@@ -134,6 +138,7 @@ impl App {
             .chain(c.anthropic_api_key.iter())
             .chain(c.llm_api_key.iter())
             .chain(c.workers_ai.iter().map(|w| &w.token))
+            .chain(c.gemini.iter().map(|g| &g.api_key))
         {
             let secret = secret.expose();
             if secret.len() >= 8 {

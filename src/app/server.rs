@@ -489,8 +489,11 @@ mod tests {
 
     use super::*;
     use crate::{
-        app::Services, config::Config, db::Db, download::Downloader, extract::build_extractor,
-        transcribe::NoTranscriber,
+        app::Services,
+        config::{Config, LlmProvider},
+        db::Db,
+        download::Downloader,
+        extract::build_extractor,
     };
 
     #[test]
@@ -509,9 +512,8 @@ mod tests {
             messenger: None,
             fetcher: Arc::new(Downloader::new(&config.media_hosts, 1024).unwrap()),
             opener: None,
-            extractor: build_extractor(&config).unwrap(),
-            fallback: build_extractor(&config).unwrap(),
-            transcriber: Arc::new(NoTranscriber),
+            routes: crate::routes::build_routes(&config).unwrap(),
+            fallback: build_extractor(&LlmProvider::Heuristic, &config).unwrap(),
         };
         let app = App::new(config, Db::open_in_memory().unwrap(), services);
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();

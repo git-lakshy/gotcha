@@ -10,6 +10,7 @@ pub mod instagram;
 pub mod media;
 pub mod models;
 pub mod open;
+pub mod routes;
 pub mod search;
 pub mod transcribe;
 pub mod types;

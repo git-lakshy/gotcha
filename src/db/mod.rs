@@ -585,6 +585,17 @@ impl Db {
     /// one. An expired lease, or one held by a process that has gone, makes a job
     /// due again.
     pub fn claim_job(&self, now: i64, lease_secs: i64) -> anyhow::Result<Option<Job>> {
+        self.claim_job_except(now, lease_secs, &HashSet::new())
+    }
+
+    /// As `claim_job`, passing over these reels.
+    pub fn claim_job_except(
+        &self,
+        now: i64,
+        lease_secs: i64,
+        busy: &HashSet<i64>,
+    ) -> anyhow::Result<Option<Job>> {
+        let busy = serde_json::to_string(busy)?;
         self.owner.hold().context("cannot take the lease lock")?;
         let mut served = self.served.lock().unwrap_or_else(PoisonError::into_inner);
         // One write transaction, so two claimers can never get the same job.
@@ -596,9 +607,16 @@ impl Db {
                       WHERE id = (SELECT j.id FROM jobs j JOIN reels r ON r.id = j.reel_id
                                    WHERE j.run_at <= ?1
                                      AND (j.lease_until IS NULL OR j.lease_until <= ?1)
+                                     AND j.reel_id NOT IN (SELECT value FROM json_each(?5))
                                    ORDER BY r.sender_id <= ?4, r.sender_id, j.id LIMIT 1)
                      RETURNING id, reel_id, attempts",
-                    params![now, now.saturating_add(lease_secs), self.owner.id, *served],
+                    params![
+                        now,
+                        now.saturating_add(lease_secs),
+                        self.owner.id,
+                        *served,
+                        busy
+                    ],
                     |r| {
                         Ok(Job {
                             id: r.get(0)?,

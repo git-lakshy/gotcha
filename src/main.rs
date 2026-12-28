@@ -25,6 +25,7 @@ use reel_bot::{
     geocode::{Geocoder, Nominatim},
     instagram::{InstagramClient, Messenger},
     media, open,
+    routes::build_routes,
     search::SearchQuery,
     transcribe::build_transcriber,
     types::{Category, NewReel, ReelStatus, now, truncate},
@@ -274,12 +275,8 @@ fn build_services(
         opener: config
             .open_links
             .then(|| Arc::new(open::YtDlp) as Arc<dyn open::LinkOpener>),
-        extractor: build_extractor(config)?,
-        fallback: build_extractor(&Config {
-            llm_provider: LlmProvider::Heuristic,
-            ..config.clone()
-        })?,
-        transcriber: build_transcriber(config)?,
+        routes: build_routes(config)?,
+        fallback: build_extractor(&LlmProvider::Heuristic, config)?,
     })
 }
 
@@ -338,9 +335,9 @@ fn warn_about_gaps(config: &Config) {
             "INSTAGRAM IS NOT CONFIGURED: no webhooks or replies. Set IG_APP_SECRET, IG_VERIFY_TOKEN and IG_ACCESS_TOKEN."
         );
     }
-    if config.llm_provider == LlmProvider::Heuristic {
+    if config.providers == [LlmProvider::Heuristic] {
         tracing::warn!(
-            "NO MODEL IS SET: videos are not looked at, reels are filed by their words only. Set WORKERS_AI_ACCOUNT and WORKERS_AI_TOKEN (free)."
+            "NO MODEL IS SET: videos are not looked at, reels are filed by their words only. Set GEMINI_API_KEY, or WORKERS_AI_ACCOUNT and WORKERS_AI_TOKEN (both free)."
         );
     }
     if config.allowed_senders.is_empty() && !config.open_signup {
@@ -378,9 +375,10 @@ async fn serve(config: Config) -> anyhow::Result<()> {
     let app = build_app(config, db, client.clone())?;
 
     let mut tasks = JoinSet::new();
-    // One worker: speech recognition is heavy, and a reprocessed reel has a new
-    // job, which a second worker could run alongside the first.
-    tasks.spawn(worker::run(Arc::clone(&app), stopped.clone()));
+    // One worker for each model, so that all of them are kept busy.
+    for home in 0..app.services.routes.len() {
+        tasks.spawn(worker::run(Arc::clone(&app), home, stopped.clone()));
+    }
     tasks.spawn(background::purge_loop(Arc::clone(&app), stopped.clone()));
     if let Some(client) = client {
         let refresher: Arc<dyn TokenRefresher> = client;
@@ -449,7 +447,7 @@ async fn add_link(
     };
     match app.db.insert_reel_held(&reel, now(), worker::LEASE_SECS)? {
         (InsertOutcome::Inserted(id), Some(job)) => {
-            worker::run_job(&app, job).await?;
+            worker::run_job(&app, job, 0).await?;
             report_reel(&app, id)
         }
         // Added before: one that failed, or has new words, is worth another go.
@@ -514,7 +512,7 @@ async fn add(
     match attached? {
         Attached::Run(job) => {
             let id = job.reel_id;
-            worker::run_job(&app, job).await?;
+            worker::run_job(&app, job, 0).await?;
             report_reel(&app, id)
         }
         Attached::Already(id) => {
@@ -579,7 +577,7 @@ async fn run_reel(app: &Arc<App>, id: i64) -> anyhow::Result<()> {
         Taken::Busy => bail!("#{id} is being processed by another process; try again soon"),
         Taken::Missing => bail!("no such reel"),
     };
-    worker::run_job(app, job).await?;
+    worker::run_job(app, job, 0).await?;
     report_reel(app, id)
 }
 
@@ -625,6 +623,9 @@ async fn doctor() -> anyhow::Result<()> {
         Err(e) => broken |= !report(false, "ffmpeg", format!("{e:#}")),
     }
     match (config.whisper_model.as_deref(), &config.workers_ai) {
+        (None, None) if config.gemini.is_some() => {
+            report(true, "ears", "Gemini listens as it looks");
+        }
         (None, None) => {
             report(
                 false,
@@ -669,20 +670,22 @@ async fn doctor() -> anyhow::Result<()> {
     if let Err(e) = built {
         broken |= !report(false, "settings", text::redact_queries(&format!("{e:#}")));
     }
-    match config.llm_provider {
-        LlmProvider::Heuristic => report(
-            false,
-            "eyes",
-            "no model: videos are not looked at. Set WORKERS_AI_ACCOUNT and WORKERS_AI_TOKEN (free)",
-        ),
-        LlmProvider::Anthropic => report(true, "eyes", format!("Claude, {}", config.llm_model)),
-        LlmProvider::Cloudflare => report(
-            true,
-            "eyes",
-            format!("Cloudflare Workers AI, {}", config.llm_model),
-        ),
-        LlmProvider::Local => report(true, "eyes", format!("local model, {}", config.llm_model)),
-    };
+    for provider in &config.providers {
+        let model = match provider {
+            LlmProvider::Heuristic => None,
+            LlmProvider::Cloudflare => config.workers_ai.as_ref().map(|w| &w.model),
+            LlmProvider::Gemini => config.gemini.as_ref().map(|g| &g.model),
+            LlmProvider::Anthropic | LlmProvider::Local => Some(&config.llm_model),
+        };
+        match model {
+            Some(model) => report(true, "eyes", format!("{}, {model}", provider.name())),
+            None => report(
+                false,
+                "eyes",
+                "no model: videos are not looked at. Set GEMINI_API_KEY, or WORKERS_AI_ACCOUNT and WORKERS_AI_TOKEN (both free)",
+            ),
+        };
+    }
     if config.open_links {
         let runs = open::available().await;
         report(
