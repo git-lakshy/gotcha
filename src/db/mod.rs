@@ -123,14 +123,6 @@ impl Db {
         Ok(out)
     }
 
-    pub fn owner_alive(&self, owner: &str) -> bool {
-        self.owner.is_alive(owner)
-    }
-
-    pub fn owner_id(&self) -> &str {
-        &self.owner.id
-    }
-
     /// Fails if the database cannot be read.
     pub fn ping(&self) -> anyhow::Result<()> {
         self.lock()

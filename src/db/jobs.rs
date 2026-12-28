@@ -104,16 +104,11 @@ impl Db {
         })
     }
 
-    /// Takes a due job and leases it. People take turns, each with their oldest
-    /// reel, so that one who shares fifty does not hold up another who shares
-    /// one. An expired lease, or one held by a process that has gone, makes a job
-    /// due again.
-    pub fn claim_job(&self, now: i64, lease_secs: i64) -> anyhow::Result<Option<Job>> {
-        self.claim_job_except(now, lease_secs, &HashSet::new())
-    }
-
-    /// As `claim_job`, passing over these reels.
-    pub fn claim_job_except(
+    /// Takes a due job and leases it, passing over reels that are `busy`. People take
+    /// turns, each with their oldest reel, so that one who shares fifty does not hold
+    /// up another who shares one. An expired lease, or one held by a process that has
+    /// gone, makes a job due again.
+    pub fn claim_job(
         &self,
         now: i64,
         lease_secs: i64,
@@ -224,7 +219,7 @@ impl Db {
         })
     }
 
-    /// Leaves a job until `run_at` without counting this go. True if its sender is
+    /// Leaves a job until `run_at` without counting this attempt. True if its sender is
     /// waiting to hear about it and has not been told of the delay yet.
     pub fn put_off_job(&self, job_id: i64, run_at: i64) -> anyhow::Result<bool> {
         self.write(|tx| {

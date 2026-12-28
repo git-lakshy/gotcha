@@ -5,9 +5,9 @@ use std::{sync::Arc, time::Duration};
 
 use tokio::sync::watch;
 
-use crate::{error::StageError, zernio::Zernio};
+use crate::{error::StageError, instagram::zernio::Zernio};
 
-use super::{App, blocking, bot, stopped};
+use super::{App, blocking, incoming, stopped};
 
 /// 15 of the 60 requests a minute that Zernio allows; replies need some too.
 const EVERY: Duration = Duration::from_secs(4);
@@ -51,7 +51,7 @@ pub async fn look(app: &Arc<App>, zernio: &Zernio) -> Result<(), StageError> {
             }
             read_to = read_to.max(message.sent_at);
             let body = message.body.to_string();
-            let (replies, ok) = blocking(app, move |app| bot::ingest(app, body.as_bytes()))
+            let (replies, ok) = blocking(app, move |app| incoming::ingest(app, body.as_bytes()))
                 .await
                 .map_err(failed)?;
             app.spawn_delivery(replies);

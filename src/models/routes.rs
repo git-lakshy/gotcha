@@ -8,11 +8,14 @@ use std::sync::{
 
 use anyhow::anyhow;
 
+use super::{
+    Extractor, build_extractor,
+    gemini::Gemini,
+    speech::{Transcriber, build_transcriber},
+};
 use crate::{
     config::{Config, LlmProvider},
     error::StageError,
-    extract::{Extractor, build_extractor, gemini::Gemini},
-    transcribe::{Transcriber, build_transcriber},
     types::{Extraction, ExtractionInput, now, truncate},
 };
 
@@ -93,7 +96,7 @@ fn keep(heard: &mut String, text: &str) {
 }
 
 /// Which of two failures decides what happens to the reel: the one that leaves the
-/// most hope of a real answer. The last go cannot wait for a failure to pass, but
+/// most hope of a real answer. The last attempt cannot wait for a failure to pass, but
 /// can still wait for a new allowance.
 fn hopeful(a: StageError, b: StageError, last: bool) -> StageError {
     use StageError::{Later, Permanent, Transient};

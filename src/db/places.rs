@@ -11,7 +11,7 @@ use super::{
 };
 use crate::types::{Category, ExtractedPlace};
 
-const MAX_PLACES: usize = 50;
+pub(super) const MAX_PLACES: usize = 50;
 
 #[derive(Debug, Clone)]
 pub struct PendingPlace {

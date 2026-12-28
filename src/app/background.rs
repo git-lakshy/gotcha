@@ -9,7 +9,7 @@ use crate::{
     db::{Db, PendingPlace, text::place_query},
     error::StageError,
     geocode::Geocoder,
-    instagram::{InstagramClient, client::RefreshedToken},
+    instagram::{Meta, meta::RefreshedToken},
     types::now,
 };
 
@@ -27,7 +27,7 @@ pub trait TokenRefresher: Send + Sync {
 }
 
 #[async_trait]
-impl TokenRefresher for InstagramClient {
+impl TokenRefresher for Meta {
     async fn refresh(&self) -> Result<RefreshedToken, StageError> {
         self.refresh_token().await
     }

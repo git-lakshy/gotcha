@@ -39,7 +39,7 @@ fn check(base: &str) -> anyhow::Result<()> {
     }
 }
 
-/// Just after the next time it is this hour, UTC.
+/// A minute after the next time it is `hour` o'clock UTC.
 fn next(hour: i64, now: i64) -> i64 {
     let into_day = (now - hour * 60 * 60).rem_euclid(DAY);
     now - into_day + DAY + 60

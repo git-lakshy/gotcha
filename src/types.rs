@@ -117,7 +117,6 @@ pub struct NewReel {
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Extraction {
     pub category: Category,
-    /// What it is in a few words.
     pub title: String,
     pub summary: String,
     pub tags: Vec<String>,

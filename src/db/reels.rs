@@ -13,10 +13,10 @@ use super::{
 use crate::types::{Category, Extraction, NewReel, Place, Reel, ReelStatus, now, truncate};
 
 // Generous bounds that only stop a runaway model or client from bloating the database.
-const MAX_TEXT: usize = 16 * 1024;
-const MAX_TRANSCRIPT: usize = 200 * 1024;
+pub(super) const MAX_TEXT: usize = 16 * 1024;
+pub(super) const MAX_TRANSCRIPT: usize = 200 * 1024;
 const MAX_NOTE: usize = 4000;
-const MAX_TAGS: usize = 64;
+pub(super) const MAX_TAGS: usize = 64;
 const MAX_KEYWORDS: usize = 128;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

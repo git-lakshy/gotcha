@@ -1,11 +1,13 @@
+mod answers;
 pub mod api;
 pub mod background;
-pub mod bot;
 pub mod commands;
 pub mod export;
 pub mod files;
 pub mod inbox;
+pub mod incoming;
 pub mod links;
+pub mod outgoing;
 pub mod replies;
 pub mod seen;
 pub mod server;
@@ -25,8 +27,11 @@ use tokio::{
 };
 
 use crate::{
-    config::Config, db::Db, download::Fetcher, extract::Extractor, instagram::Messenger,
-    open::LinkOpener, routes::Route, zernio::Zernio,
+    config::Config,
+    db::Db,
+    download::Fetcher,
+    instagram::{Messenger, public::LinkOpener, zernio::Zernio},
+    models::{Extractor, routes::Route},
 };
 
 pub const LIST_PAGE: u32 = 200;
@@ -108,14 +113,14 @@ impl App {
         })
     }
 
-    pub fn spawn_delivery(self: &Arc<Self>, replies: Vec<bot::Outgoing>) {
+    pub fn spawn_delivery(self: &Arc<Self>, replies: Vec<outgoing::Outgoing>) {
         if replies.is_empty() {
             return;
         }
         let app = Arc::clone(self);
         let mut set = lock(&self.deliveries);
         while set.try_join_next().is_some() {}
-        set.spawn(async move { bot::deliver(&app, replies).await });
+        set.spawn(async move { outgoing::deliver(&app, replies).await });
     }
 
     pub async fn flush_deliveries(&self) {

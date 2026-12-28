@@ -1,14 +1,19 @@
-pub mod client;
+//! Messages in and out, by Meta's own API or by way of Zernio, and what Instagram
+//! shows of a post without an account.
+
+pub mod meta;
+pub mod public;
 pub mod webhook;
+pub mod zernio;
 
 use async_trait::async_trait;
 
-pub use client::InstagramClient;
+pub use meta::Meta;
 pub use webhook::{InboundEvent, parse_events, verify_signature};
 
 use crate::error::StageError;
 
-/// One of a row that is swiped through. Instagram shows them on phones only.
+/// One card of a row that people swipe through. Instagram shows them on phones only.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Card {
     /// At most 80 characters, as is the subtitle.

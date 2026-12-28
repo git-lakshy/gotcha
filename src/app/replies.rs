@@ -138,7 +138,7 @@ pub fn entry(reel: &Reel, now: i64) -> String {
     out
 }
 
-/// The same reel as a card. Only for one with a lasting link.
+/// The reel as a card, if it has a lasting link for its button.
 pub fn card(reel: &Reel, now: i64) -> Option<Card> {
     Some(Card {
         title: title(reel),

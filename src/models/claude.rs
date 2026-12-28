@@ -12,7 +12,7 @@ use anthropic::{
 use anyhow::{Context, anyhow, bail};
 use async_trait::async_trait;
 
-use super::{Extractor, heuristic, prompt};
+use super::{Extractor, prompt, rules};
 use crate::{
     config::Config,
     error::StageError,
@@ -234,7 +234,7 @@ fn classify(error: CallError) -> StageError {
 impl Extractor for ClaudeExtractor {
     async fn extract(&self, input: ExtractionInput<'_>) -> Result<Extraction, StageError> {
         if prompt::is_empty(input) {
-            return Ok(heuristic::analyze(input));
+            return Ok(rules::analyze(input));
         }
 
         let message = self
@@ -249,7 +249,7 @@ impl Extractor for ClaudeExtractor {
             Some(BetaStopReason::EndTurn | BetaStopReason::StopSequence) => {}
             Some(BetaStopReason::Refusal) => {
                 tracing::warn!("Claude declined a reel; using keyword rules");
-                return Ok(heuristic::analyze(input));
+                return Ok(rules::analyze(input));
             }
             Some(BetaStopReason::ModelContextWindowExceeded) => {
                 return Err(StageError::Permanent(anyhow!(

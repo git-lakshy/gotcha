@@ -2,7 +2,7 @@
 //! Only the network is faked: Instagram (both ways) and the media download.
 
 use std::{
-    collections::VecDeque,
+    collections::{HashSet, VecDeque},
     path::{Path, PathBuf},
     process::Command,
     sync::{Arc, Mutex},
@@ -32,14 +32,19 @@ use reel_bot::{
     db::Db,
     download::{Downloaded, Fetcher, MediaType},
     error::StageError,
-    extract::{Extractor, build_extractor},
     geocode::Geocoder,
-    instagram::{Card, Messenger, client::RefreshedToken},
-    open::{LinkOpener, Opened},
-    routes::Route,
-    transcribe::{NoTranscriber, Transcriber},
+    instagram::{
+        Card, Messenger,
+        meta::RefreshedToken,
+        public::{LinkOpener, Opened},
+        zernio::Zernio,
+    },
+    models::{
+        Extractor, build_extractor,
+        routes::Route,
+        speech::{NoTranscriber, Transcriber},
+    },
     types::{Category, ExtractedPlace, Extraction, ExtractionInput, ReelStatus, now},
-    zernio::Zernio,
 };
 
 const APP_SECRET: &str = "test-app-secret";
@@ -991,8 +996,8 @@ struct Hears(Option<&'static str>);
 
 #[async_trait]
 impl Transcriber for Hears {
-    async fn transcribe(&self, wav: &Path) -> Result<String, StageError> {
-        assert!(wav.is_file(), "audio was extracted");
+    async fn transcribe(&self, speech: &[u8]) -> Result<String, StageError> {
+        assert!(speech.starts_with(b"OggS"));
         match self.0 {
             Some(words) => Ok(words.into()),
             None => Err(StageError::permanent(std::io::Error::other("bad model"))),
@@ -1227,15 +1232,32 @@ fn command_line_adds_and_finds_a_local_video() {
 }
 
 impl Harness {
-    /// Stored webhook bodies that contain `needle`.
-    fn stored(&self, needle: &str) -> i64 {
+    /// How many stored values contain `needle`, in any table.
+    fn stored(&self, needle: &str) -> usize {
         let db = rusqlite::Connection::open(self.data("reel-bot.db")).unwrap();
-        db.query_row(
-            "SELECT count(*) FROM raw_events WHERE instr(body, CAST(?1 AS BLOB)) > 0",
-            [needle],
-            |r| r.get(0),
-        )
-        .unwrap()
+        let mut tables = db
+            .prepare("SELECT name FROM sqlite_master WHERE type = 'table'")
+            .unwrap();
+        let names: Vec<String> = tables
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        let count = |table: &String| {
+            let mut all = db.prepare(&format!("SELECT * FROM \"{table}\"")).unwrap();
+            let columns = all.column_count();
+            let mut rows = all.query([]).unwrap();
+            let mut found = 0;
+            while let Some(row) = rows.next().unwrap() {
+                let holds = |i: &usize| {
+                    let value = row.get_ref_unwrap(*i);
+                    value.as_str().is_ok_and(|text| text.contains(needle))
+                };
+                found += (0..columns).filter(holds).count();
+            }
+            found
+        };
+        names.iter().map(count).sum()
     }
 
     async fn unsend(&self, mid: &str) {
@@ -1259,12 +1281,16 @@ impl Harness {
 }
 
 #[tokio::test]
-async fn s1_unsending_purges_the_stored_copy_even_without_a_reel() {
+async fn s1_only_reels_are_stored_not_what_people_type() {
     let h = harness();
     h.say("t1", "MYPRIVATETEXT").await;
-    assert_eq!(h.stored("MYPRIVATETEXT"), 1);
-    h.unsend("t1").await;
-    assert_eq!(h.stored("MYPRIVATETEXT"), 0);
+    h.deliver("666", reel("s1", "1", "STRANGERSECRET")).await;
+    let body = "UNREADABLE {".to_string();
+    let signature = sign(&body);
+    assert_eq!(h.post(body, Some(signature)).await, StatusCode::OK);
+    for text in ["MYPRIVATETEXT", "STRANGERSECRET", "UNREADABLE"] {
+        assert_eq!(h.stored(text), 0, "{text}");
+    }
 }
 
 #[tokio::test]
@@ -1277,18 +1303,10 @@ async fn s1_delete_purges_every_message_that_referred_to_the_reel() {
     h.deliver(OWNER, reel("m2", "v1", "SECONDCAPTION")).await;
     h.work().await;
     h.deliver(OWNER, reel("m3", "v1", "THIRDCAPTION")).await;
-    assert_eq!(h.stored("SECONDCAPTION") + h.stored("THIRDCAPTION"), 2);
+    assert!(h.stored("SECONDCAPTION") > 0);
 
     h.say("c1", "delete 1").await;
-    for gone in [
-        "\"m1\"",
-        "\"m2\"",
-        "\"m3\"",
-        "SECONDCAPTION",
-        "THIRDCAPTION",
-    ] {
-        assert_eq!(h.stored(gone), 0, "{gone}");
-    }
+    assert_eq!(h.stored("SECONDCAPTION") + h.stored("THIRDCAPTION"), 0);
     // Meta delivering one of them again must not put the content back.
     h.deliver(OWNER, reel("m2", "v1", "SECONDCAPTION")).await;
     assert_eq!(h.stored("SECONDCAPTION"), 0);
@@ -1353,34 +1371,6 @@ async fn s1_deleting_forgets_the_cached_places() {
     assert!(cached("shared stall, delhi"), "another reel still uses it");
 }
 
-#[tokio::test]
-async fn s2_strangers_messages_are_not_stored() {
-    let h = harness();
-    h.deliver("666", json!({ "mid": "s1", "text": "STRANGERSECRET" }))
-        .await;
-    assert_eq!(h.stored("STRANGERSECRET"), 0);
-
-    // Batched with the owner's: only the owner's part is kept.
-    let item = |sender: &str, mid: &str, text: &str| {
-        json!({ "sender": { "id": sender }, "recipient": { "id": ACCOUNT },
-                "message": { "mid": mid, "text": text } })
-    };
-    let body = json!({ "object": "instagram", "entry": [{ "id": ACCOUNT, "messaging": [
-        item("666", "s2", "STRANGERSECRET"), item(OWNER, "o1", "OWNERWORDS"),
-    ]}]})
-    .to_string();
-    let signature = sign(&body);
-    assert_eq!(h.post(body, Some(signature)).await, StatusCode::OK);
-    assert_eq!(h.stored("OWNERWORDS"), 1);
-    assert_eq!(h.stored("STRANGERSECRET"), 0);
-
-    // Signed but unreadable is what the store is for.
-    let body = "UNREADABLE {".to_string();
-    let signature = sign(&body);
-    assert_eq!(h.post(body, Some(signature)).await, StatusCode::OK);
-    assert_eq!(h.stored("UNREADABLE"), 1);
-}
-
 #[tokio::test(flavor = "multi_thread")]
 async fn s3_slow_unsigned_requests_do_not_block_webhooks() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -1436,33 +1426,6 @@ async fn s3_slow_unsigned_requests_do_not_block_webhooks() {
         "{}",
         String::from_utf8_lossy(&answer[..read])
     );
-}
-
-/// Records where the audio was put and how private it is.
-#[derive(Default)]
-struct Inspects(Mutex<Option<(PathBuf, u32)>>);
-
-#[async_trait]
-impl Transcriber for Inspects {
-    async fn transcribe(&self, wav: &Path) -> Result<String, StageError> {
-        use std::os::unix::fs::PermissionsExt;
-        let dir = wav.parent().unwrap();
-        let mode = std::fs::metadata(dir).unwrap().permissions().mode() & 0o777;
-        *self.0.lock().unwrap() = Some((dir.to_path_buf(), mode));
-        Ok(String::new())
-    }
-}
-
-#[tokio::test]
-async fn s5_audio_is_kept_private_inside_the_data_directory() {
-    let seen = Arc::new(Inspects::default());
-    let h = build_harness(|_| {}, |e| e, seen.clone());
-    h.deliver(OWNER, reel("m1", "1", "momos")).await;
-    h.work().await;
-    let (dir, mode) = seen.0.lock().unwrap().clone().expect("transcribed");
-    assert!(dir.starts_with(h.data("")), "{dir:?}");
-    assert_eq!(mode, 0o700);
-    assert!(!dir.exists(), "removed afterwards");
 }
 
 #[tokio::test]
@@ -1563,7 +1526,12 @@ async fn b1_a_pasted_link_revives_a_failed_reel() {
     let h = harness();
     let link = "https://www.instagram.com/reel/Zz9/";
     h.say("m1", link).await;
-    let job = h.app.db.claim_job(now(), 60).unwrap().unwrap();
+    let job = h
+        .app
+        .db
+        .claim_job(now(), 60, &HashSet::new())
+        .unwrap()
+        .unwrap();
     h.app.db.fail_job(job.id, "boom", None).unwrap();
     assert_eq!(h.get(1).status, ReelStatus::Failed);
 
@@ -1579,7 +1547,11 @@ async fn b2_the_filed_reply_survives_a_crash_after_saving() {
     h.deliver(OWNER, reel("m1", "555", "Best chowmein in Delhi"))
         .await;
     // The process dies between saving the result and completing the job.
-    h.app.db.claim_job(now(), 4200).unwrap().unwrap();
+    h.app
+        .db
+        .claim_job(now(), 4200, &HashSet::new())
+        .unwrap()
+        .unwrap();
     let extraction = Extraction {
         category: Category::Food,
         title: String::new(),
@@ -1828,7 +1800,10 @@ fn b12_commands_process_only_their_own_reel() {
     );
 
     // While another live process holds the job, it is left to that one.
-    let held = server.claim_job(now(), 4200).unwrap().unwrap();
+    let held = server
+        .claim_job(now(), 4200, &HashSet::new())
+        .unwrap()
+        .unwrap();
     assert_eq!(held.reel_id, 1);
     let out = cli(dir.path(), &[], &["reprocess", "1"]);
     assert!(!out.status.success());
@@ -2162,35 +2137,13 @@ async fn each_sender_has_a_library_of_their_own() {
 }
 
 #[tokio::test]
-async fn anyone_can_join_the_waitlist_once() {
-    let h = harness();
-    let join = |contact: &str| Some(serde_json::json!({ "contact": contact }));
-    for contact in ["Asha.K", "@asha.k", " a@b.in "] {
-        let answer = h.api("POST", "/waitlist", None, join(contact)).await;
-        assert_eq!(answer.status, StatusCode::OK, "{contact}");
-    }
-    for contact in ["", "two words", "a@b", "@", "=cmd()", "a@b@c.com"] {
-        let answer = h.api("POST", "/waitlist", None, join(contact)).await;
-        assert_eq!(answer.status, StatusCode::BAD_REQUEST, "{contact}");
-    }
-    assert_eq!(h.app.db.waitlist().unwrap(), ["@asha.k", "a@b.in"]);
-}
-
-#[tokio::test]
-async fn pages_are_public_and_run_only_their_own_scripts() {
+async fn the_library_page_runs_only_its_own_scripts() {
     let h = harness();
     for (uri, kind) in [
-        ("/", "text/html"),
         ("/app", "text/html"),
-        ("/join", "text/html"),
-        ("/assets/join.js", "text/javascript"),
         ("/assets/base.css", "text/css"),
-        ("/assets/site.css", "text/css"),
         ("/assets/app.css", "text/css"),
         ("/assets/map.js", "text/javascript"),
-        ("/assets/scenes.js", "text/javascript"),
-        ("/assets/field.js", "text/javascript"),
-        ("/assets/landing.js", "text/javascript"),
         ("/assets/app.js", "text/javascript"),
         ("/assets/mark.svg", "image/svg+xml"),
         ("/assets/icon.svg", "image/svg+xml"),
@@ -2209,16 +2162,12 @@ async fn pages_are_public_and_run_only_their_own_scripts() {
         assert_eq!(page.headers[header::REFERRER_POLICY], "no-referrer");
     }
     // Inline scripts and styles would be refused by that policy.
-    for uri in ["/", "/app"] {
-        let html = h.api("GET", uri, None, None).await.text();
-        assert!(!html.contains("<style"), "{uri}");
-        assert!(!html.contains("style=\""), "{uri}");
-        assert_eq!(
-            html.matches("<script").count(),
-            html.matches("<script defer src=").count(),
-            "{uri}"
-        );
-    }
+    let html = h.api("GET", "/app", None, None).await.text();
+    assert!(!html.contains("<style") && !html.contains("style=\""));
+    assert_eq!(
+        html.matches("<script").count(),
+        html.matches("<script defer src=").count()
+    );
     let health = h.api("GET", "/health", None, None).await;
     assert_eq!(health.text(), "ok");
     assert_eq!(
@@ -2399,7 +2348,7 @@ async fn people_take_turns() {
     }
     h.deliver("b", reel("b1", "9", "dosa")).await;
     let mut order = Vec::new();
-    while let Some(job) = h.app.db.claim_job(now(), 60).unwrap() {
+    while let Some(job) = h.app.db.claim_job(now(), 60, &HashSet::new()).unwrap() {
         order.push(job.reel_id);
         h.app.db.complete_job(job.id).unwrap();
     }
@@ -2535,8 +2484,20 @@ async fn a_reel_waits_only_when_every_model_is_used_up() {
     let said = h.work().await;
     assert!(said[0].contains("within a day"), "{said:?}");
     assert_eq!(h.get(1).status, ReelStatus::Pending);
-    assert!(h.app.db.claim_job(now() + 3000, 60).unwrap().is_none());
-    assert!(h.app.db.claim_job(now() + 3700, 60).unwrap().is_some());
+    assert!(
+        h.app
+            .db
+            .claim_job(now() + 3000, 60, &HashSet::new())
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        h.app
+            .db
+            .claim_job(now() + 3700, 60, &HashSet::new())
+            .unwrap()
+            .is_some()
+    );
 }
 
 #[tokio::test]

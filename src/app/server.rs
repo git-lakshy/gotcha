@@ -34,11 +34,11 @@ use tokio::{
 
 use crate::{
     instagram::verify_signature,
+    instagram::zernio::{self, Delivery},
     types::now,
-    zernio::{self, Delivery},
 };
 
-use super::{App, api, blocking, bot, files, web};
+use super::{App, api, blocking, files, incoming, web};
 
 pub const MAX_WEBHOOK_BYTES: usize = 256 * 1024;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
@@ -324,7 +324,7 @@ async fn store_webhook(app: Arc<App>, body: Bytes, gates: &WebhookGates) -> Resp
     let redactor = Arc::clone(&app);
     let task = tokio::task::spawn_blocking(move || {
         let _working = working;
-        let (replies, ok) = bot::ingest(&app, &body)?;
+        let (replies, ok) = incoming::ingest(&app, &body)?;
         // Sent even after a failure: the events that succeeded will not repeat them.
         app.spawn_delivery(replies);
         anyhow::Ok(ok)
@@ -563,7 +563,7 @@ mod tests {
         config::{Config, LlmProvider},
         db::Db,
         download::Downloader,
-        extract::build_extractor,
+        models::build_extractor,
     };
 
     #[test]
@@ -583,7 +583,7 @@ mod tests {
             zernio: None,
             fetcher: Arc::new(Downloader::new(&config.media_hosts, 1024).unwrap()),
             opener: None,
-            routes: crate::routes::build_routes(&config).unwrap(),
+            routes: crate::models::routes::build_routes(&config).unwrap(),
             fallback: build_extractor(&LlmProvider::Heuristic, &config).unwrap(),
         };
         let app = App::new(config, Db::open_in_memory().unwrap(), services);

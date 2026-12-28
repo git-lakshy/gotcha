@@ -75,7 +75,6 @@ pub enum Delivery {
         message: String,
         sender: String,
     },
-    /// Not for this bot.
     Other,
 }
 
@@ -195,7 +194,6 @@ pub struct Conversation {
 pub struct Listed {
     pub sent_at: String,
     pub deleted: bool,
-    /// In the shape of Meta's webhook.
     pub body: Value,
 }
 
@@ -271,7 +269,7 @@ impl Zernio {
         path: &str,
         body: Option<&Value>,
     ) -> Result<Value, StageError> {
-        // The same for every try, so that a message which did arrive is not sent twice.
+        // The same for every attempt, so that a message which did arrive is not sent twice.
         static COUNT: AtomicU64 = AtomicU64::new(0);
         let mut hash = Sha256::new();
         hash.update(self.key.expose());
@@ -420,7 +418,7 @@ impl Zernio {
 #[async_trait]
 impl Messenger for Zernio {
     async fn send_text(&self, recipient_id: &str, text: &str) -> Result<(), StageError> {
-        for part in crate::instagram::client::split_message(text) {
+        for part in crate::instagram::meta::split_message(text) {
             self.send(recipient_id, json!({"message": part})).await?;
         }
         Ok(())

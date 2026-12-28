@@ -8,9 +8,7 @@ use std::{
 
 use crate::db::Deleted;
 
-const DIRS: [&str; 4] = ["media", "thumbs", "send", TEMP_DIR];
-const TEMP_DIR: &str = "tmp";
-const TEMP_PREFIX: &str = "work-";
+const DIRS: [&str; 3] = ["media", "thumbs", "send"];
 
 const TYPES: [(&str, &str); 9] = [
     ("mp4", "video/mp4"),
@@ -88,46 +86,6 @@ fn restrict(dir: &Path) -> io::Result<()> {
 #[cfg(not(unix))]
 fn restrict(_dir: &Path) -> io::Result<()> {
     Ok(())
-}
-
-/// A private scratch directory, removed when dropped. Its name says which
-/// process made it, so that a later one can tell whether it is abandoned.
-pub fn temp_dir(data_dir: &Path, owner: &str) -> io::Result<tempfile::TempDir> {
-    let parent = data_dir.join(TEMP_DIR);
-    std::fs::create_dir_all(&parent)?;
-    restrict(&parent)?;
-    let prefix = format!("{TEMP_PREFIX}{owner}_");
-    let mut builder = tempfile::Builder::new();
-    builder.prefix(&prefix);
-    #[cfg(unix)]
-    builder.permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700));
-    builder.tempdir_in(parent)
-}
-
-pub fn sweep_temp(data_dir: &Path, alive: impl Fn(&str) -> bool) {
-    let Ok(entries) = std::fs::read_dir(data_dir.join(TEMP_DIR)) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let name = entry.file_name();
-        let owner = name
-            .to_str()
-            .and_then(|n| n.strip_prefix(TEMP_PREFIX))
-            .and_then(|n| n.split_once('_'))
-            .map(|(owner, _)| owner);
-        if owner.is_some_and(&alive) {
-            continue;
-        }
-        let path = entry.path();
-        // Neither call follows a symlink out of the directory.
-        let removed = match entry.file_type() {
-            Ok(kind) if kind.is_dir() => std::fs::remove_dir_all(&path),
-            _ => std::fs::remove_file(&path),
-        };
-        if let Err(e) = removed {
-            tracing::warn!(error = %e, "could not remove a temporary file");
-        }
-    }
 }
 
 pub fn sweep_partials(data_dir: &Path) {
@@ -310,17 +268,5 @@ mod tests {
         assert!(!is_video("media/1.jpg"));
         assert_eq!(import_extension(Path::new("a.MOV")), "mov");
         assert_eq!(import_extension(Path::new("a.exe")), "mp4");
-    }
-
-    #[test]
-    fn sweeping_scratch_space_spares_live_processes() {
-        let data = tempfile::tempdir().unwrap();
-        prepare_data_dir(data.path()).unwrap();
-        let live = temp_dir(data.path(), "aa-1").unwrap();
-        let dead = temp_dir(data.path(), "bb-2").unwrap().keep();
-        std::fs::write(dead.join("audio.wav"), "speech").unwrap();
-        sweep_temp(data.path(), |owner| owner == "aa-1");
-        assert!(live.path().is_dir());
-        assert!(!dead.exists());
     }
 }

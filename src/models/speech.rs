@@ -7,10 +7,10 @@ use async_trait::async_trait;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 
+use super::server::{Key, ModelServer};
 use crate::{
     config::{Config, WorkersAi},
     error::StageError,
-    models::{Key, ModelServer},
 };
 
 #[async_trait]
