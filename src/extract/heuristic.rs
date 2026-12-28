@@ -388,6 +388,7 @@ pub(super) fn analyze(input: ExtractionInput<'_>) -> Extraction {
 
     sanitize(Extraction {
         category: categorise(&primary, &speech),
+        title: String::new(),
         summary,
         tags,
         keywords,

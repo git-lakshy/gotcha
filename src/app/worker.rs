@@ -381,6 +381,7 @@ fn bare_extraction(reel: &Reel) -> Extraction {
         .find(|t| !t.trim().is_empty());
     Extraction {
         category: Category::Missed,
+        title: String::new(),
         summary: text.map_or_else(|| "Saved link".to_string(), |t| one_line(t, 200)),
         tags: Vec::new(),
         keywords: Vec::new(),
@@ -391,6 +392,7 @@ fn bare_extraction(reel: &Reel) -> Extraction {
 fn current_extraction(reel: &Reel) -> Extraction {
     Extraction {
         category: reel.category,
+        title: reel.title.clone(),
         summary: reel.summary.clone(),
         tags: reel.tags.clone(),
         keywords: reel.keywords.clone(),
@@ -411,6 +413,7 @@ fn keep_what_was_seen(mut new: Extraction, reel: &Reel) -> Extraction {
     let old = current_extraction(reel);
     if new.category == Category::Missed {
         new.category = old.category;
+        new.title = old.title;
         new.summary = old.summary;
     }
     new.tags.extend(old.tags);

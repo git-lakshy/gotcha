@@ -8,20 +8,24 @@ use crate::{
 
 use super::{
     links,
-    text::{ellipsize, one_line, reply_line},
+    text::{ellipsize, one_line, reply_line, whole_words},
 };
 
 pub const MAX_REPLY_BYTES: usize = 990;
-pub const MAX_RESULTS: usize = 5;
+/// As many as can be picked with one or two digits and read at a glance.
+pub const MAX_RESULTS: usize = 10;
+/// Up to this many, the links follow the list by themselves.
+pub const LINKED_RESULTS: usize = 3;
 const MAX_LINK_BYTES: usize = 200;
-const SUMMARY_BYTES: usize = 100;
-const MORE: &str = "More not shown; add words to narrow it down.";
+const TITLE_BYTES: usize = 60;
+const PICK: &str = "Send a number to see it.";
 
 pub const HELP: &str = "Share a reel with me and I file it. To find it, type what you remember, like chowmein or goa beach.\n\
 recent: latest saves\n\
 food, travel, shopping, fitness, tech, learning, entertainment, other\n\
 missed: the ones I could not place\n\
 places [city]\n\
+a number: that one from the last list\n\
 info <id>, send <id>\n\
 recat <id> <category>\n\
 delete <id>\n\
@@ -95,13 +99,39 @@ pub fn describe(reel: &Reel, max_bytes: usize) -> String {
     }
 }
 
-pub fn entry(reel: &Reel) -> String {
-    let mut out = format!(
-        "#{} {} - {}",
-        reel.id,
-        reel.category.label(),
-        describe(reel, SUMMARY_BYTES)
-    );
+/// What a reel is, in a few words.
+pub fn title(reel: &Reel) -> String {
+    let title = reply_line(&reel.title, TITLE_BYTES);
+    if !title.is_empty() {
+        return title;
+    }
+    let words = [&reel.summary, &reel.note, &reel.caption]
+        .into_iter()
+        .map(|text| whole_words(&reply_line(text, 2 * TITLE_BYTES), TITLE_BYTES))
+        .find(|words| !words.is_empty());
+    words.unwrap_or_else(|| {
+        match reel.status {
+            ReelStatus::Pending => "One I'm still watching",
+            _ => "One I couldn't open",
+        }
+        .to_string()
+    })
+}
+
+/// Where it was filed and when: the quieter line under a title.
+fn details(reel: &Reel, now: i64) -> String {
+    let mut parts = vec![reel.category.label().to_string()];
+    if let Some(place) = reel.places.first() {
+        parts.push(reply_line(&place.name, 60));
+    }
+    parts.push(format!("saved {}", age(reel.created_at, now)));
+    parts.push(format!("#{}", reel.id));
+    parts.join(", ")
+}
+
+/// One reel with its link, for the command line.
+pub fn entry(reel: &Reel, now: i64) -> String {
+    let mut out = format!("{}\n{}", title(reel), details(reel, now));
     if let Some(link) = link_of(reel) {
         out.push('\n');
         out.push_str(&link);
@@ -109,25 +139,38 @@ pub fn entry(reel: &Reel) -> String {
     out
 }
 
+/// A numbered list of titles. The links are left out: Instagram shows a preview of
+/// a link that is sent alone, and a list full of them cannot be read.
 pub fn list(header: &str, reels: &[Reel]) -> String {
-    let mut out = header.to_string();
-    let mut shown = 0;
-    for reel in reels.iter().take(MAX_RESULTS) {
-        let entry = entry(reel);
-        if out.len() + entry.len() + MORE.len() + 2 > MAX_REPLY_BYTES {
-            break;
-        }
-        if !out.is_empty() {
-            out.push('\n');
-        }
-        out.push_str(&entry);
-        shown += 1;
+    let mut out = format!("{header}\n");
+    for (number, reel) in (1..).zip(reels.iter().take(MAX_RESULTS)) {
+        out.push_str(&format!("\n{number}. {}", title(reel)));
     }
-    if shown < reels.len() {
-        out.push('\n');
-        out.push_str(MORE);
+    if reels.len() > LINKED_RESULTS {
+        out.push_str("\n\n");
+        out.push_str(PICK);
     }
     ellipsize(&out, MAX_REPLY_BYTES)
+}
+
+/// "12 saved in food, newest today", and how many of them are shown if not all.
+pub fn count_line(total: u64, place: &str, reels: &[Reel], now: i64) -> String {
+    let newest = reels.first().map_or(now, |r| r.created_at);
+    let mut out = format!("{total} saved{place}, newest {}", age(newest, now));
+    if total > reels.len() as u64 {
+        out.push_str(&format!(". The last {}:", reels.len()));
+    }
+    out
+}
+
+/// "3 found for goa beach"; `more` when there are others that match less well.
+pub fn found_line(query: &str, shown: usize, more: bool) -> String {
+    let query = reply_line(query, 60);
+    if more {
+        format!("The {shown} closest to {query}. Add a word to narrow it down.")
+    } else {
+        format!("{shown} found for {query}")
+    }
 }
 
 fn age(created_at: i64, now: i64) -> String {
@@ -138,31 +181,25 @@ fn age(created_at: i64, now: i64) -> String {
     }
 }
 
+/// Everything worth knowing about one reel, without its link.
 pub fn info(reel: &Reel, now: i64) -> String {
-    let mut lines = vec![format!("#{} {}", reel.id, reel.category.label())];
-    lines.push(describe(reel, 300));
-    if !reel.tags.is_empty() {
-        lines.push(format!("Tags: {}", reply_line(&reel.tags.join(", "), 150)));
+    let mut out = format!("{}\n{}", title(reel), details(reel, now));
+    let summary = reply_line(&reel.summary, 300);
+    // Without a title of its own, a short summary has just been said.
+    if !summary.is_empty() && summary != title(reel) {
+        out.push_str(&format!("\n\n{summary}"));
     }
     if !reel.places.is_empty() {
-        let places: Vec<String> = reel
-            .places
-            .iter()
-            .map(|p| match &p.city {
-                Some(city) => format!("{} ({city})", p.name),
-                None => p.name.clone(),
-            })
-            .collect();
-        lines.push(format!("Places: {}", reply_line(&places.join("; "), 200)));
+        let names: Vec<&str> = reel.places.iter().map(|p| p.name.as_str()).collect();
+        out.push_str(&format!(
+            "\n\nPlaces: {}",
+            reply_line(&names.join(", "), 250)
+        ));
     }
-    if !reel.note.trim().is_empty() && !reel.summary.trim().is_empty() {
-        lines.push(format!("Your note: {}", reply_line(&reel.note, 100)));
+    if !reel.note.trim().is_empty() {
+        out.push_str(&format!("\n\nYour note: {}", reply_line(&reel.note, 100)));
     }
-    if let Some(link) = link_of(reel) {
-        lines.push(link);
-    }
-    lines.push(format!("Saved {}.", age(reel.created_at, now)));
-    ellipsize(&lines.join("\n"), MAX_REPLY_BYTES)
+    ellipsize(&out, MAX_REPLY_BYTES)
 }
 
 pub fn stats(stats: &Stats) -> String {
@@ -180,17 +217,16 @@ pub fn stats(stats: &Stats) -> String {
 }
 
 pub fn places(reels: &[Reel]) -> String {
-    let mut out = String::from("Places you saved:");
+    let mut out = String::from("Places you saved\n");
     for reel in reels {
         for place in &reel.places {
             let name = match &place.city {
                 Some(city) => format!("{}, {city}", place.name),
                 None => place.name.clone(),
             };
-            let line = format!("\n#{} {}", reel.id, reply_line(&name, 100));
-            if out.len() + line.len() + MORE.len() + 2 > MAX_REPLY_BYTES {
-                out.push('\n');
-                out.push_str("More not shown; try places <city>.");
+            let line = format!("\n{} (#{})", reply_line(&name, 100), reel.id);
+            if out.len() + line.len() + 40 > MAX_REPLY_BYTES {
+                out.push_str("\n\nThere are more. Try places and a city.");
                 return out;
             }
             out.push_str(&line);
@@ -209,9 +245,14 @@ pub fn processed(reel: &Reel, caption_only: bool) -> String {
             reel.id
         );
     }
-    let mut out = format!("Filed {}", entry(reel));
+    let mut out = format!(
+        "{}\nFiled in {}, #{}",
+        title(reel),
+        reel.category.label(),
+        reel.id
+    );
     if caption_only {
-        out.push_str("\n(I couldn't read the video, so this is from the text only.)");
+        out.push_str("\n\nI couldn't watch the video, so this is from its words only.");
     }
     ellipsize(&out, MAX_REPLY_BYTES)
 }
@@ -240,6 +281,7 @@ mod tests {
             message_id: "m".into(),
             reel_video_id: None,
             source_url: url.map(str::to_string),
+            title: String::new(),
             caption: String::new(),
             note: String::new(),
             transcript: String::new(),
@@ -280,31 +322,45 @@ mod tests {
         ] {
             assert!(text.len() <= MAX_REPLY_BYTES, "{} {text}", text.len());
         }
-        let listed = list("Results:", &reels);
-        assert!(
-            listed.matches("\n#").count() >= 3,
-            "a few results fit: {listed}"
+        let listed = list("39 found", &reels);
+        assert!(listed.contains("\n10. ") && !listed.contains("\n11. "));
+        assert!(!listed.contains("http"), "{listed}");
+        assert!(listed.ends_with(PICK), "{listed}");
+    }
+
+    #[test]
+    fn a_list_is_titles_and_nothing_else() {
+        let mut named = reel(3, "A person cooks noodles.", None);
+        named.title = "Hakka noodles".into();
+        let long = "A showcase of 36 different animation styles for the buttons of an app";
+        let reels = [named.clone(), reel(4, long, None)];
+        assert_eq!(
+            list("2 saved in food, newest today", &reels),
+            "2 saved in food, newest today\n\n1. Hakka noodles\n\
+             2. A showcase of 36 different animation styles for the buttons"
         );
-        assert!(listed.ends_with(MORE));
+        named.places.clear();
+        assert_eq!(processed(&named, false), "Hakka noodles\nFiled in food, #3");
+        assert_eq!(
+            info(&named, 86_400),
+            "Hakka noodles\nfood, saved yesterday, #3\n\nA person cooks noodles."
+        );
     }
 
     #[test]
     fn entries_link_only_to_lasting_pages() {
-        let web = entry(&reel(
+        let mut cooked = reel(
             3,
             "Best chowmein",
             Some("https://www.instagram.com/reel/a/"),
-        ));
-        assert_eq!(
-            web,
-            "#3 food - Best chowmein\nhttps://www.instagram.com/reel/a/"
         );
-        let cdn = entry(&reel(
-            3,
-            "Best chowmein",
-            Some("https://lookaside.fbsbx.com/x?s=1"),
-        ));
-        assert_eq!(cdn, "#3 food - Best chowmein");
+        cooked.places.clear();
+        assert_eq!(
+            entry(&cooked, 0),
+            "Best chowmein\nfood, saved today, #3\nhttps://www.instagram.com/reel/a/"
+        );
+        cooked.source_url = Some("https://lookaside.fbsbx.com/x?s=1".into());
+        assert_eq!(entry(&cooked, 0), "Best chowmein\nfood, saved today, #3");
     }
 
     #[test]

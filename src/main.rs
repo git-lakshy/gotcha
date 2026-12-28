@@ -268,7 +268,7 @@ fn print_reels(reels: &[reel_bot::types::Reel]) {
         println!("nothing found");
     }
     for reel in reels {
-        println!("{}", replies::entry(reel));
+        println!("{}\n", replies::entry(reel, now()));
     }
 }
 
