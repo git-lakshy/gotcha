@@ -2,7 +2,6 @@
 
 use crate::{
     db::{Db, list_key},
-    instagram::Card,
     search::SearchQuery,
     types::{Category, Reel, now},
 };
@@ -10,10 +9,10 @@ use crate::{
 use super::{
     App, LIST_PAGE,
     commands::{self, Command},
-    files, links,
+    files,
     outgoing::{Outgoing, text_to},
     replies,
-    text::{ellipsize, reply_line},
+    text::reply_line,
 };
 
 pub(super) fn run(app: &App, sender: &str, command: Command) -> anyhow::Result<Vec<Outgoing>> {
@@ -22,12 +21,7 @@ pub(super) fn run(app: &App, sender: &str, command: Command) -> anyhow::Result<V
     let reply = match command {
         Command::Help => replies::HELP.to_string(),
         Command::Usage(usage) => usage.to_string(),
-        Command::Hello => if db.recent(1, 0)?.is_empty() {
-            replies::WELCOME
-        } else {
-            replies::HELLO
-        }
-        .to_string(),
+        Command::Hello => replies::hello(db.recent(1, 0)?.first()),
         Command::Recent | Command::Category(_) | Command::Places(Some(_)) | Command::Search(_) => {
             return list(app, sender, command, Shown::default());
         }
@@ -54,8 +48,7 @@ pub(super) fn run(app: &App, sender: &str, command: Command) -> anyhow::Result<V
         },
         Command::Pick(number) => {
             let Some(shown) = Shown::load(app, sender)? else {
-                let search = Command::Search(number.to_string());
-                return list(app, sender, search, Shown::default());
+                return Ok(vec![text_to(sender, replies::NOTHING_BEFORE)]);
             };
             match shown.ids.get(number.saturating_sub(1)) {
                 None => format!("The last list has {} reels.", shown.ids.len()),
@@ -103,7 +96,12 @@ pub(super) fn run(app: &App, sender: &str, command: Command) -> anyhow::Result<V
         }
         Command::Send(id) => match db.get_reel(id)? {
             None => no_reel(id),
-            Some(reel) => return Ok(vec![send_reel(app, sender, &reel)]),
+            Some(reel) => {
+                return Ok(match give_back(app, sender, &reel) {
+                    Outgoing::Cards { .. } => whole(app, sender, &reel),
+                    back => vec![back],
+                });
+            }
         },
     };
     Ok(vec![text_to(sender, reply)])
@@ -183,17 +181,13 @@ fn list(app: &App, sender: &str, ask: Command, mut shown: Shown) -> anyhow::Resu
     shown.ids.extend(reels.iter().map(|reel| reel.id));
     shown.save(app, sender)?;
 
-    let to = sender.to_string();
+    let cards = Outgoing::Cards {
+        to: sender.to_string(),
+        reels: reels.iter().map(|reel| reel.id).collect(),
+        more,
+    };
     let text = replies::list(&header, before, &reels, more);
-    let cards: Vec<Card> = reels
-        .iter()
-        .filter_map(|reel| replies::card(reel, now()))
-        .collect();
-    let mut out = vec![text_to(sender, text)];
-    if !cards.is_empty() {
-        out.push(Outgoing::Cards { to, cards, more });
-    }
-    Ok(out)
+    Ok(vec![text_to(sender, text), cards])
 }
 
 fn header(
@@ -232,55 +226,38 @@ fn nothing(db: &Db, ask: &Command) -> anyhow::Result<String> {
             "Nothing saved matches \"{}\". Try fewer words, or type recent.",
             reply_line(query, 60)
         ),
-        _ => replies::WELCOME.to_string(),
+        _ => replies::hello(None),
     })
 }
 
 /// What is known about a reel, then the reel. A link goes alone, because that is
 /// when Instagram shows what it leads to.
 fn whole(app: &App, sender: &str, reel: &Reel) -> Vec<Outgoing> {
-    let mut out = vec![text_to(sender, replies::info(reel, now()))];
-    let has_link = reel
-        .source_url
-        .as_deref()
-        .and_then(links::lasting)
-        .is_some();
-    match send_reel(app, sender, reel) {
-        // Without a link or a video it would only repeat the details.
-        Outgoing::Text { .. } if !has_link => {}
-        reel => out.push(reel),
-    }
-    out
+    vec![
+        text_to(sender, replies::info(reel, now())),
+        give_back(app, sender, reel),
+    ]
 }
 
-/// The best way to give a reel back: its page, else the stored video.
-fn send_reel(app: &App, sender: &str, reel: &Reel) -> Outgoing {
-    let id = reel.id;
-    if let Some(link) = reel.source_url.as_deref().and_then(links::lasting) {
+/// The best way to give a reel back: its page, else the stored video, else a card
+/// with whatever there is of it.
+fn give_back(app: &App, sender: &str, reel: &Reel) -> Outgoing {
+    if let Some(link) = replies::link_of(reel) {
         return text_to(sender, link);
     }
-    let why = match reel.video_path.as_deref() {
-        None => "no video is stored for it",
-        Some(path) if !files::is_video(path) => "it is a picture, not a video",
-        Some(path) if files::resolve(&app.config.data_dir, path).is_none() => {
-            "the stored video is missing"
-        }
-        Some(_) if app.config.public_base_url.is_none() || app.signer.is_none() => {
-            "PUBLIC_BASE_URL is not set, so Instagram can't fetch videos from here"
-        }
-        Some(_) => {
-            return Outgoing::Video {
-                to: sender.to_string(),
-                reel_id: id,
-            };
-        }
-    };
-    let details = replies::info(reel, now());
-    text_to(
-        sender,
-        ellipsize(
-            &format!("I can't send #{id} back: {why}.\n{details}"),
-            replies::MAX_REPLY_BYTES,
-        ),
-    )
+    let to = sender.to_string();
+    let stored = reel.video_path.as_deref().is_some_and(|path| {
+        files::is_video(path) && files::resolve(&app.config.data_dir, path).is_some()
+    });
+    if stored && app.config.public_base_url.is_some() && app.signer.is_some() {
+        return Outgoing::Video {
+            to,
+            reel_id: reel.id,
+        };
+    }
+    Outgoing::Cards {
+        to,
+        reels: vec![reel.id],
+        more: false,
+    }
 }

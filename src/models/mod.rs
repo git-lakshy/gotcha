@@ -4,7 +4,7 @@
 mod chat;
 mod claude;
 pub mod gemini;
-mod prompt;
+pub(crate) mod prompt;
 pub mod routes;
 mod rules;
 mod server;

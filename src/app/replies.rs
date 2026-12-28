@@ -8,7 +8,7 @@ use crate::{
 };
 
 use super::{
-    links,
+    files, links,
     text::{ellipsize, one_line, reply_line, whole_words},
 };
 
@@ -21,9 +21,10 @@ const MORE: &str = "Send more for the next ones.";
 
 pub const NO_MORE: &str = "That was all of them.";
 pub const NOTHING_BEFORE: &str =
-    "There is no list to go on with. Type what you remember, like momos.";
+    "There is no list to go on with. Type find and what you remember, like find momos in delhi.";
 
-pub const HELP: &str = "Share a reel with me and I file it. To find it, type what you remember, like chowmein or goa beach.\n\
+pub const HELP: &str = "Share a reel or a post with me and I file it.\n\
+find momos in delhi: search by what you remember\n\
 recent: latest saves\n\
 food, travel, shopping, fitness, tech, learning, entertainment, other\n\
 missed: the ones I could not place\n\
@@ -36,18 +37,53 @@ stats\n\
 web: see it all on a page\n\
 forget me: delete everything you saved";
 
-pub const WELCOME: &str = "I'm gotcha. Share a reel with me: I watch it, note what and where it is, and \
-keep it for you alone. Later, type what you remember, like momos or that waterfall, and I find it.\n\
-There is nothing to sign up for. Your first reel gets you in.";
+/// What anything that is no command is answered with.
+pub fn hello(newest: Option<&Reel>) -> String {
+    match newest {
+        Some(reel) => format!(
+            "Hi. Share a new reel to save it, or type find and what you remember about one, like:\nfind {}",
+            example(reel)
+        ),
+        None => format!(
+            "Hi, I'm gotcha. Share a reel with me: I watch it, note what and where it is, and keep it \
+             for you alone. To get it back, type find and what you remember, like:\nfind {EXAMPLE}"
+        ),
+    }
+}
 
-/// Added to the reply to somebody's first reel.
-pub const JOINED: &str =
-    "You're in. Once it's filed, type anything you remember about it and I find it again.";
+const EXAMPLE: &str = "momos in delhi";
 
-pub const HELLO: &str = "Hi. Type what you remember about a reel, or share a new one.";
+/// Two words that find this reel: the longest ones of its title.
+fn example(reel: &Reel) -> String {
+    let title = title(reel).to_lowercase();
+    let words: Vec<&str> = title
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| w.chars().count() > 3 && w.chars().all(char::is_alphabetic))
+        .collect();
+    let mut longest: Vec<usize> = (0..words.len()).collect();
+    longest.sort_by_key(|i| std::cmp::Reverse(words.get(*i).map_or(0, |w| w.len())));
+    longest.truncate(2);
+    longest.sort_unstable();
+    let picked: Vec<&str> = longest
+        .iter()
+        .filter_map(|i| words.get(*i).copied())
+        .collect();
+    if picked.is_empty() {
+        EXAMPLE.to_string()
+    } else {
+        picked.join(" ")
+    }
+}
 
-pub const FULL: &str = "gotcha is full for now, so I can't keep this. Leave your email at \
-https://gotcha.moyst.dev/join and I'll write when there is room.";
+/// Said to people who are not in yet.
+pub fn waitlist(url: &str) -> String {
+    format!(
+        "Hi, I'm gotcha. Send me a reel and I keep it, then find it again when you ask.\n\n\
+         I'm letting people in from a waitlist. To join, enter your Instagram username here:\n{url}"
+    )
+}
+
+pub const FULL: &str = "gotcha is full for now, so I can't keep this.";
 
 pub const NO_WEB: &str =
     "The web page is not set up: the server needs PUBLIC_BASE_URL. Try recent instead.";
@@ -59,23 +95,22 @@ pub fn web_link(base: &str, token: &str) -> String {
 }
 
 pub const UNSUPPORTED: &str =
-    "I can't read that kind of message. Share a reel, paste an Instagram link, or type help.";
-
-/// Only said when links are not opened (`OPEN_LINKS`).
-pub const LINK_TIP: &str = "Tip: I can't open Instagram links, so send a few words with one (what, where) to find it later.";
+    "Unable to save that. Share a reel or a post with me, or paste its Instagram link.";
 
 pub fn daily_limit(limit: u32) -> String {
-    format!("Not saved: that is more than {limit} reels today. Send it again tomorrow.")
+    format!(
+        "Unable to save that one: {limit} reels a day is the most I can take. Send it again tomorrow."
+    )
 }
 
 pub fn forget_check(total: u64) -> String {
     format!("This deletes all {total} reels you saved, for good. To go ahead, type forget me yes.")
 }
 
-pub const NOTHING_TO_SAVE: &str = "Instagram sent no video or caption for that one, so nothing was saved. \
-Try pasting its link with a few words about it.";
+pub const NOTHING_TO_SAVE: &str =
+    "Unable to save that one: Instagram sent me nothing of it. Try pasting its link.";
 
-fn link_of(reel: &Reel) -> Option<String> {
+pub fn link_of(reel: &Reel) -> Option<String> {
     reel.source_url
         .as_deref()
         .and_then(links::lasting)
@@ -142,14 +177,20 @@ pub fn entry(reel: &Reel, now: i64) -> String {
     out
 }
 
-/// The reel as a card, if it has a lasting link for its button.
-pub fn card(reel: &Reel, now: i64) -> Option<Card> {
-    Some(Card {
+pub fn card(
+    reel: &Reel,
+    now: i64,
+    link: Option<String>,
+    action: &'static str,
+    picture: Option<String>,
+) -> Card {
+    Card {
         title: title(reel),
         subtitle: ellipsize(&details(reel, now), 80),
-        link: link_of(reel)?,
-        picture: None,
-    })
+        link,
+        action,
+        picture,
+    }
 }
 
 /// One page of titles, after `before` others. Cards follow it, but not on a
@@ -251,7 +292,8 @@ pub fn places(reels: &[Reel]) -> String {
     out
 }
 
-pub fn processed(reel: &Reel, caption_only: bool) -> String {
+/// What became of a reel. The `first` one of a person comes with how to find it.
+pub fn processed(reel: &Reel, caption_only: bool, first: bool) -> String {
     if reel.category == Category::Missed {
         return format!(
             "Missed this one: I couldn't tell what #{0} is about. To file it, type recat {0} and a category, like food.",
@@ -266,6 +308,22 @@ pub fn processed(reel: &Reel, caption_only: bool) -> String {
     );
     if caption_only {
         out.push_str("\n\nI couldn't watch the video, so this is from its words only.");
+    } else if link_of(reel).is_none()
+        && reel
+            .video_path
+            .as_deref()
+            .is_some_and(|p| !files::is_video(p))
+    {
+        // Of a shared post Instagram passes on one picture and no link.
+        out.push_str(
+            "\n\nI only get the first picture of a shared post. If it has more, paste its link.",
+        );
+    }
+    if first {
+        out.push_str(&format!(
+            "\n\nTo get it back, type find and what you remember, like find {}.",
+            example(reel)
+        ));
     }
     ellipsize(&out, MAX_REPLY_BYTES)
 }
@@ -276,9 +334,24 @@ pub fn put_off(id: i64) -> String {
     )
 }
 
-pub fn gave_up(id: i64) -> String {
+/// For a link that stays unopened (`OPEN_LINKS`) and came without words.
+pub fn link_only(id: i64) -> String {
     format!(
-        "Missed this one: I couldn't open #{id}, and no words came with it. Send it again with a few words about it."
+        "Saved #{id}, but only its link: I can't open it. Send it again with a few words (what, where) to find it later."
+    )
+}
+
+/// When it has failed for some minutes. Trying goes on for hours.
+pub const TROUBLE: &str =
+    "I'm having trouble with the reel you sent. I'll keep trying for a few hours.";
+
+pub fn gave_up(reel: &Reel) -> String {
+    let which = match link_of(reel) {
+        Some(link) => format!("Unable to save this reel:\n{link}\n\n"),
+        None => "Unable to save the reel you sent. ".to_string(),
+    };
+    format!(
+        "{which}It may be private or deleted. Paste its link with a few words about it and I keep those."
     )
 }
 
@@ -329,9 +402,12 @@ mod tests {
             list("Results:", 5, &reels[..PAGE], true),
             info(&reels[0], 1_000_000),
             places(&reels),
-            processed(&reels[0], true),
+            processed(&reels[0], true, true),
+            gave_up(&reels[0]),
+            hello(Some(&reels[0])),
+            hello(None),
+            waitlist(&long_link),
             HELP.to_string(),
-            WELCOME.to_string(),
         ] {
             assert!(text.len() <= MAX_REPLY_BYTES, "{} {text}", text.len());
         }
@@ -353,11 +429,36 @@ mod tests {
              2. A showcase of 36 different animation styles for the buttons"
         );
         named.places.clear();
-        assert_eq!(processed(&named, false), "Hakka noodles\nFiled in food, #3");
+        assert_eq!(
+            processed(&named, false, false),
+            "Hakka noodles\nFiled in food, #3"
+        );
         assert_eq!(
             info(&named, 86_400),
             "Hakka noodles\nfood, saved yesterday, #3\n\nA person cooks noodles."
         );
+    }
+
+    #[test]
+    fn the_example_is_two_words_of_the_title() {
+        for (title, words) in [
+            ("Cinnamon Kitchen Cookie Tin", "cinnamon kitchen"),
+            ("36 Button Animation Ideas", "button animation"),
+            ("Goa", EXAMPLE),
+            ("चाउमीन की दुकान", "चाउमीन दुकान"),
+        ] {
+            let mut named = reel(3, "", None);
+            named.title = title.into();
+            assert_eq!(example(&named), words);
+        }
+    }
+
+    #[test]
+    fn a_failure_names_the_reel_if_it_can() {
+        let link = "https://www.instagram.com/reel/a/";
+        assert!(gave_up(&reel(3, "", Some(link))).contains(&format!("\n{link}\n")));
+        let shared = reel(3, "", Some("https://lookaside.fbsbx.com/x?s=1"));
+        assert!(!gave_up(&shared).contains("http"));
     }
 
     #[test]

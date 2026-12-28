@@ -96,6 +96,8 @@ pub struct Config {
     pub allowed_senders: HashSet<String>,
     /// Anyone who messages the bot gets a library, not just `allowed_senders`.
     pub open_signup: bool,
+    /// Where people who are not in are sent. Without it they get no reply.
+    pub waitlist_url: Option<String>,
     /// Reels a day from one person who is not in `allowed_senders`.
     pub daily_limit: u32,
     /// How many people may join by themselves, `allowed_senders` not counted.
@@ -267,6 +269,13 @@ impl Config {
             }
         }
 
+        let waitlist_url = get("WAITLIST_URL");
+        if let Some(u) = &waitlist_url
+            && !url::Url::parse(u).is_ok_and(|u| u.scheme() == "https")
+        {
+            bail!("WAITLIST_URL must be an https URL");
+        }
+
         let max_video_mb: u64 = match get("MAX_VIDEO_MB") {
             None => 100,
             Some(v) => v.parse().context("MAX_VIDEO_MB must be a number")?,
@@ -303,6 +312,7 @@ impl Config {
                 .into_iter()
                 .collect(),
             open_signup: flag("OPEN_SIGNUP", false)?,
+            waitlist_url,
             daily_limit: match get("DAILY_LIMIT") {
                 None => 20,
                 Some(v) => v.parse().context("DAILY_LIMIT must be a number")?,

@@ -13,8 +13,10 @@ use crate::{error::StageError, media};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Opened {
-    /// The video, or the picture of a photo post.
+    /// The first video, or the first picture of a post without one.
     pub media_url: Option<String>,
+    /// The other pictures of a post with several, in order.
+    pub others: Vec<String>,
     pub caption: String,
 }
 
@@ -72,9 +74,9 @@ fn args(link: &str) -> Vec<OsString> {
         "instagram",
         "--socket-timeout",
         "15",
-        // The first video of a post with several.
+        // Everything in a post with several pictures or videos: 20 is Instagram's limit.
         "--playlist-items",
-        "1",
+        "1:20",
         // A photo post still has a caption and a picture.
         "--ignore-no-formats-error",
         "--format",
@@ -90,14 +92,29 @@ fn args(link: &str) -> Vec<OsString> {
 }
 
 fn parse(out: &[u8]) -> Result<Opened, StageError> {
-    let line = out.split(|b| *b == b'\n').next().unwrap_or_default();
-    let page: Page = serde_json::from_slice(line)
-        .map_err(|_| StageError::Transient(anyhow!("the link opener gave no usable answer")))?;
     let filled = |s: Option<String>| s.filter(|s| !s.trim().is_empty());
-    let opened = Opened {
-        media_url: filled(page.url).or(filled(page.thumbnail)),
-        caption: filled(page.description).unwrap_or_default(),
-    };
+    let pages: Vec<Page> = out
+        .split(|b| *b == b'\n')
+        .filter_map(|line| serde_json::from_slice(line).ok())
+        .collect();
+    if pages.is_empty() {
+        return Err(StageError::Transient(anyhow!(
+            "the link opener gave no usable answer"
+        )));
+    }
+    let mut opened = Opened::default();
+    let has_video = |page: &Page| page.url.as_ref().is_some_and(|u| !u.trim().is_empty());
+    let main = pages.iter().position(has_video).unwrap_or(0);
+    for (index, page) in pages.into_iter().enumerate() {
+        if opened.caption.is_empty() {
+            opened.caption = filled(page.description).unwrap_or_default();
+        }
+        if index == main {
+            opened.media_url = filled(page.url).or(filled(page.thumbnail));
+        } else {
+            opened.others.extend(filled(page.thumbnail));
+        }
+    }
     if opened == Opened::default() {
         return Err(StageError::Permanent(anyhow!("the post is empty")));
     }
@@ -174,6 +191,13 @@ mod tests {
             photo.media_url.as_deref(),
             Some("https://x.fbcdn.net/t.jpg")
         );
+        let post = parse(
+            b"{\"thumbnail\":\"https://x/1\",\"description\":\"Three spots\"}\n{\"url\":\"https://x/v\",\"thumbnail\":\"https://x/2\"}\n{\"thumbnail\":\"https://x/3\"}\n",
+        )
+        .unwrap();
+        assert_eq!(post.media_url.as_deref(), Some("https://x/v"));
+        assert_eq!(post.others, ["https://x/1", "https://x/3"]);
+        assert_eq!(post.caption, "Three spots");
         assert!(!parse(b"{}").unwrap_err().is_transient());
         assert!(parse(b"").unwrap_err().is_transient());
     }

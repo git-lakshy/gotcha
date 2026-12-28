@@ -16,8 +16,9 @@ use crate::{
     db::Job,
     download::MediaType,
     error::StageError,
+    instagram::public::Opened,
     media,
-    models::routes,
+    models::{prompt::MAX_FRAMES as MAX_PICTURES, routes},
     types::{Category, ExtractedPlace, Extraction, ExtractionInput, Reel, ReelStatus, now},
 };
 
@@ -50,8 +51,8 @@ pub fn retry_delay(attempts: u32) -> Option<i64> {
 
 enum Done {
     Gone,
-    /// Complete, with nothing to report: a link saved on its own.
-    Silent,
+    /// Kept as a link that nothing is known about.
+    LinkOnly,
     /// Filed; the sender is told if they have not been. `caption_only` means that
     /// nothing in the video was looked at.
     Filed {
@@ -168,18 +169,23 @@ async fn settle(
     let mut finished = false;
     // Set when the reel was filed, with whether only its text could be used.
     let mut filed = None;
+    let sender = before.map(|r| r.sender_id.clone());
     match result {
         Ok(done) => {
             let closed = app.db.complete_job(job.id)?;
             finished = closed.existed;
-            if let (true, Done::Filed { caption_only }) = (closed.notify, done) {
-                filed = Some(caption_only);
+            match done {
+                Done::Filed { caption_only } if closed.notify => filed = Some(caption_only),
+                Done::LinkOnly if closed.notify => {
+                    notify = sender.map(|to| (to, replies::link_only(job.reel_id)));
+                }
+                _ => {}
             }
         }
         Err(StageError::Later(at, e)) => {
             tracing::warn!(reel = job.reel_id, error = %app.redact(e), "put off");
             if app.db.put_off_job(job.id, at)? {
-                notify = before.map(|r| (r.sender_id.clone(), replies::put_off(r.id)));
+                notify = sender.map(|to| (to, replies::put_off(job.reel_id)));
             }
         }
         Err(e) => {
@@ -187,7 +193,11 @@ async fn settle(
             match retry_delay(job.attempts).filter(|_| e.is_transient()) {
                 Some(delay) => {
                     tracing::warn!(reel = job.reel_id, attempt = job.attempts, %error, "will retry");
-                    app.db.fail_job(job.id, &error, Some(now() + delay))?;
+                    let closed = app.db.fail_job(job.id, &error, Some(now() + delay))?;
+                    // Some minutes have passed. The next tries take hours.
+                    if closed.notify && job.attempts == 2 {
+                        notify = sender.map(|to| (to, replies::TROUBLE.to_string()));
+                    }
                 }
                 // Reprocessing failed, but what was there before is still good.
                 None if before.is_some_and(has_extraction) => {
@@ -207,7 +217,7 @@ async fn settle(
                     let closed = app.db.fail_job(job.id, &error, None)?;
                     finished = closed.existed;
                     if closed.notify {
-                        notify = before.map(|r| (r.sender_id.clone(), replies::gave_up(r.id)));
+                        notify = before.map(|r| (r.sender_id.clone(), replies::gave_up(r)));
                     }
                 }
             }
@@ -224,9 +234,10 @@ async fn settle(
             if let Some(caption_only) = filed
                 && reel.status == ReelStatus::Ready
             {
+                let first = app.db.library(&reel.sender_id).stats()?.total == 1;
                 notify = Some((
                     reel.sender_id.clone(),
-                    replies::processed(&reel, caption_only),
+                    replies::processed(&reel, caption_only, first),
                 ));
             }
             // A reel with a lasting link is sent back as that link, and can be
@@ -417,20 +428,45 @@ fn keep_what_was_seen(mut new: Extraction, reel: &Reel) -> Extraction {
     new
 }
 
-/// Looks up what is behind a pasted link. Returns the address of its media, and
-/// adds the caption to a reel that has none.
-async fn open_link(app: &App, reel: &mut Reel, link: &str) -> Result<Option<String>, StageError> {
+/// Looks up what is behind a pasted link, and adds the caption to a reel that has
+/// none.
+async fn open_link(app: &App, reel: &mut Reel, link: &str) -> Result<Opened, StageError> {
     let Some(opener) = &app.services.opener else {
-        return Ok(None);
+        return Ok(Opened::default());
     };
-    let opened = opener.open(link).await?;
+    let mut opened = opener.open(link).await?;
     if reel.caption.trim().is_empty() && !opened.caption.trim().is_empty() {
         app.db
             .set_caption(reel.id, &opened.caption)
             .map_err(db_error)?;
-        reel.caption = opened.caption;
+        reel.caption = std::mem::take(&mut opened.caption);
     }
-    Ok(opened.media_url)
+    Ok(opened)
+}
+
+/// The other pictures of a post, made small. One that fails is left out.
+async fn fetch_pictures(app: &App, id: i64, urls: &[String]) -> Vec<Vec<u8>> {
+    let rel = files::part_rel(id);
+    let part = app.config.data_dir.join(&rel);
+    let mut pictures = Vec::new();
+    for url in urls {
+        if !links::is_fetchable(url, &app.config.media_hosts) {
+            continue;
+        }
+        let picture = async {
+            app.services.fetcher.fetch(url, &part).await?;
+            let info = media::probe(&part).await?;
+            media::extract_frames(&part, &info, 1, 1, FRAME_MAX_SIDE).await
+        };
+        match picture.await {
+            Ok(found) => pictures.extend(found),
+            Err(e) => {
+                tracing::warn!(reel = id, error = %app.redact(e), "leaving out a picture of a post");
+            }
+        }
+        files::remove(&app.config.data_dir, &rel);
+    }
+    pictures
 }
 
 fn save(
@@ -466,13 +502,14 @@ async fn attempt(app: &App, job: Job, home: usize, last: bool) -> Result<Done, S
         .clone()
         .filter(|rel| files::resolve(data, rel).is_some());
     let mut media = reel.source_url.clone();
+    let mut others = Vec::new();
     // A link to a page leads to the media; anything else is meant to be it.
     if let Some(link) = media.take_if(|u| links::lasting(u).is_some())
         && video.is_none()
         && links::instagram_link(&link).is_some()
     {
         match open_link(app, &mut reel, &link).await {
-            Ok(found) => media = found,
+            Ok(found) => (media, others) = (found.media_url, found.others),
             Err(e) if e.worth_waiting(last) => return Err(e),
             Err(e) => problem = Some(e),
         }
@@ -524,6 +561,17 @@ async fn attempt(app: &App, job: Job, home: usize, last: bool) -> Result<Done, S
             Err(e) => problem = Some(e),
         }
     }
+    if !others.is_empty() {
+        // A long video in the same post must not leave them out.
+        let half = MAX_PICTURES / 2;
+        frames.truncate(MAX_PICTURES.saturating_sub(others.len()).max(half));
+        let pictures = fetch_pictures(app, reel.id, &others).await;
+        if !pictures.is_empty() {
+            // It was looked at after all.
+            problem = None;
+        }
+        frames.extend(pictures);
+    }
     // The video may be gone by the time a reel is processed again (new words, or
     // words taken back). The stored thumbnail still shows what it was.
     if frames.is_empty()
@@ -554,7 +602,7 @@ async fn attempt(app: &App, job: Job, home: usize, last: bool) -> Result<Done, S
             )));
         }
         save(app, &reel, &reel.transcript, &bare_extraction(&reel))?;
-        return Ok(Done::Silent);
+        return Ok(Done::LinkOnly);
     }
 
     if let Some(e) = &problem {

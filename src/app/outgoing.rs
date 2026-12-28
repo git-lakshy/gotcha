@@ -4,13 +4,19 @@ use std::{path::Path, time::Duration};
 
 use futures_util::future::join_all;
 
-use crate::{instagram::Card, media, types::now};
+use crate::{
+    instagram::{Card, Messenger},
+    media,
+    types::{Reel, now},
+};
 
-use super::{App, files, links};
+use super::{App, files, links, replies};
 
 /// Instagram accepts videos up to 25 MB.
 const SEND_MAX_BYTES: u64 = 25_000_000;
 const SEND_TIMEOUT: Duration = Duration::from_secs(60);
+/// Somebody is waiting for the cards.
+const LOOKUP_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Outgoing {
@@ -22,10 +28,10 @@ pub enum Outgoing {
         to: String,
         reel_id: i64,
     },
-    /// Their pictures are looked up when they are sent.
+    /// Their links and pictures are looked up when they are sent.
     Cards {
         to: String,
-        cards: Vec<Card>,
+        reels: Vec<i64>,
         /// Whether there is a next page.
         more: bool,
     },
@@ -42,7 +48,7 @@ pub async fn deliver(app: &App, outgoing: Vec<Outgoing>) {
     for item in outgoing {
         match item {
             Outgoing::Text { to, text } => send_text(app, &to, &text).await,
-            Outgoing::Cards { to, cards, more } => send_cards(app, &to, cards, more).await,
+            Outgoing::Cards { to, reels, more } => send_cards(app, &to, &reels, more).await,
             Outgoing::Video { to, reel_id } => {
                 if let Err(e) = send_video(app, &to, reel_id).await {
                     tracing::warn!(reel = reel_id, error = %app.redact(format!("{e:#}")), "could not send a video");
@@ -56,21 +62,50 @@ pub async fn deliver(app: &App, outgoing: Vec<Outgoing>) {
 }
 
 /// Extra to a list that has been sent, so a failure is only logged.
-async fn send_cards(app: &App, to: &str, mut cards: Vec<Card>, more: bool) {
+async fn send_cards(app: &App, to: &str, reels: &[i64], more: bool) {
     let Some(messenger) = &app.services.messenger else {
         return;
     };
-    if let Some(opener) = &app.services.opener {
-        let covers = join_all(cards.iter().map(|card| opener.cover(&card.link))).await;
-        for (card, cover) in cards.iter_mut().zip(covers) {
-            card.picture = cover.filter(|url| links::is_fetchable(url, &app.config.media_hosts));
-        }
+    let reels = reels.iter().filter_map(|id| app.db.get_reel(*id).ok()?);
+    let cards = join_all(reels.map(|reel| card(app, messenger.as_ref(), to, reel))).await;
+    if cards.is_empty() {
+        return;
     }
     match tokio::time::timeout(SEND_TIMEOUT, messenger.send_cards(to, &cards, more)).await {
         Ok(Ok(())) => {}
         Ok(Err(e)) => tracing::warn!(error = %app.redact(e), "could not send cards"),
         Err(_) => tracing::warn!("sending cards timed out"),
     }
+}
+
+/// With the page and the cover of a reel. A post shared in the chat comes without its
+/// page: then with the file that was shared, and the thumbnail made of it.
+async fn card(app: &App, messenger: &dyn Messenger, to: &str, reel: Reel) -> Card {
+    let allowed = |url: &String| links::is_fetchable(url, &app.config.media_hosts);
+    if let Some(link) = replies::link_of(&reel) {
+        let cover = match &app.services.opener {
+            Some(opener) => opener.cover(&link).await.filter(allowed),
+            None => None,
+        };
+        return replies::card(&reel, now(), Some(link), "Watch", cover);
+    }
+    let file = async {
+        let (message, index) = app.db.attachment(reel.id).ok()??;
+        messenger.shared_file(to, &message, index).await
+    };
+    let picture = async {
+        let thumbnail = app.config.data_dir.join(reel.thumbnail_path.as_deref()?);
+        let jpeg = tokio::fs::read(thumbnail).await.ok()?;
+        messenger.host_picture(&reel.id.to_string(), jpeg).await
+    };
+    let (file, picture) = tokio::join!(
+        tokio::time::timeout(LOOKUP_TIMEOUT, file),
+        tokio::time::timeout(LOOKUP_TIMEOUT, picture)
+    );
+    let file = file.ok().flatten().filter(allowed);
+    let video = reel.video_path.as_deref().is_none_or(files::is_video);
+    let action = if video { "Watch" } else { "Open" };
+    replies::card(&reel, now(), file, action, picture.ok().flatten())
 }
 
 pub async fn send_text(app: &App, to: &str, text: &str) {

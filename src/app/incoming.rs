@@ -22,8 +22,14 @@ const MAX_CAPTION_BYTES: usize = 4000;
 const MAX_NOTE_BYTES: usize = 2000;
 const MAX_LINKS_PER_MESSAGE: usize = 10;
 
-/// Whether this event is one to act on. Strangers get no reply at all.
-fn admits(app: &App, sender: &str, recipient: &str) -> bool {
+enum Who {
+    Allowed,
+    Stranger,
+    /// The bot itself, or somebody writing to another account.
+    Nobody,
+}
+
+fn who(app: &App, sender: &str, recipient: &str) -> Who {
     let account = app
         .config
         .instagram
@@ -31,26 +37,41 @@ fn admits(app: &App, sender: &str, recipient: &str) -> bool {
         .and_then(|i| i.account_id.as_deref());
     if let Some(account) = account {
         if sender == account {
-            return false;
+            return Who::Nobody;
         }
         if recipient != account {
             if first_time(app, format!("recipient {recipient}")) {
                 tracing::warn!(recipient = ?recipient, "ignoring events for an account that is not IG_ACCOUNT_ID");
             }
-            return false;
+            return Who::Nobody;
         }
     }
     if app.config.allows(sender) {
-        return true;
+        return Who::Allowed;
     }
     if first_time(app, format!("sender {sender}")) {
         // Debug formatting escapes anything odd in the id.
         tracing::warn!(
             sender = ?truncate(sender, 64),
-            "ignoring a sender who is not allowed; to allow them, add this id to ALLOWED_SENDER_IDS in .env, or set OPEN_SIGNUP=true to let everyone in, and restart"
+            "a sender who is not allowed; to allow them, add this id to ALLOWED_SENDER_IDS in .env, or set OPEN_SIGNUP=true to let everyone in, and restart"
         );
     }
-    false
+    Who::Stranger
+}
+
+/// The way in for somebody who is not allowed, once a day. Without `WAITLIST_URL`
+/// they get no reply at all.
+fn invite(app: &App, sender: &str) -> anyhow::Result<Option<Outgoing>> {
+    let Some(url) = &app.config.waitlist_url else {
+        return Ok(None);
+    };
+    let day = (now() / 86_400).to_string();
+    let print = Fingerprint::new(&["invited", sender, &day]);
+    if seen::contains(&app.db, &print)? {
+        return Ok(None);
+    }
+    seen::insert(&app.db, &print)?;
+    Ok(Some(text_to(sender, replies::waitlist(url))))
 }
 
 /// True once per `what`, with a ceiling so that strangers cannot grow memory.
@@ -117,17 +138,28 @@ pub fn ingest(app: &App, body: &[u8]) -> anyhow::Result<(Vec<Outgoing>, bool)> {
         }
     };
     // Without a message id nothing can be deduplicated or unsent safely.
-    let events: Vec<InboundEvent> = events
-        .into_iter()
-        .filter(|event| {
-            let (sender, recipient, message_id) = parties(event);
-            !message_id.is_empty() && admits(app, sender, recipient)
-        })
-        .collect();
+    let (mut allowed, mut strangers) = (Vec::new(), HashSet::new());
+    for event in events {
+        let (sender, recipient, message_id) = parties(&event);
+        if message_id.is_empty() {
+            continue;
+        }
+        match who(app, sender, recipient) {
+            Who::Allowed => allowed.push(event),
+            // Taking a message back asks for nothing.
+            Who::Stranger if !matches!(event, InboundEvent::Deleted { .. }) => {
+                strangers.insert(sender.to_string());
+            }
+            Who::Stranger | Who::Nobody => {}
+        }
+    }
+    let events = allowed;
 
     let _one_at_a_time = lock(&app.events);
     let mut replies = Vec::new();
-    let mut newcomers = HashSet::new();
+    for sender in &strangers {
+        replies.extend(invite(app, sender)?);
+    }
     let mut full = HashSet::new();
     for event in &events {
         let (sender, _, message_id) = parties(event);
@@ -138,16 +170,14 @@ pub fn ingest(app: &App, body: &[u8]) -> anyhow::Result<(Vec<Outgoing>, bool)> {
         {
             continue;
         }
-        match app.db.join(sender, now(), app.config.max_people)? {
-            Joined::Before => {}
-            Joined::Now => {
-                newcomers.insert(sender.to_string());
-            }
-            Joined::Full => {
+        if app.db.join(sender, now(), app.config.max_people)? == Joined::Full
+            && full.insert(sender.to_string())
+        {
+            if app.config.waitlist_url.is_some() {
+                replies.extend(invite(app, sender)?);
+            } else if first_time(app, format!("full {sender}")) {
                 // Said once, not to every message.
-                if full.insert(sender.to_string()) && first_time(app, format!("full {sender}")) {
-                    replies.push(text_to(sender, replies::FULL));
-                }
+                replies.push(text_to(sender, replies::FULL));
             }
         }
     }
@@ -159,16 +189,7 @@ pub fn ingest(app: &App, body: &[u8]) -> anyhow::Result<(Vec<Outgoing>, bool)> {
     let mut ok = true;
     for event in events {
         match handle(app, event) {
-            Ok(mut more) => {
-                if let Some(Outgoing::Text { to, text }) = more.first_mut()
-                    && text.starts_with("Saved ")
-                    && newcomers.remove(to.as_str())
-                {
-                    text.push('\n');
-                    text.push_str(replies::JOINED);
-                }
-                replies.extend(more);
-            }
+            Ok(more) => replies.extend(more),
             Err(e) => {
                 tracing::error!(error = %app.redact(format!("{e:#}")), "could not handle an event");
                 ok = false;
@@ -231,22 +252,22 @@ fn handle(app: &App, event: InboundEvent) -> anyhow::Result<Vec<Outgoing>> {
             };
             let reply =
                 if reel.source_url.is_none() && reel.caption.is_empty() && reel.note.is_empty() {
-                    replies::NOTHING_TO_SAVE.to_string()
+                    Some(replies::NOTHING_TO_SAVE.to_string())
                 } else if !within_limit(app, &sender)? {
-                    replies::daily_limit(app.config.daily_limit)
+                    Some(replies::daily_limit(app.config.daily_limit))
                 } else {
                     save_media(app, &reel)?
                 };
             // Recorded only now: if storing failed, the retry must try again.
             seen::insert(&app.db, &print)?;
-            Ok(vec![text_to(&sender, reply)])
+            Ok(reply.map(|r| text_to(&sender, r)).into_iter().collect())
         }
         InboundEvent::Text { text, .. } => {
             let (found, note) = links::split_links(&text);
             if !found.is_empty() {
                 let reply = save_links(app, &sender, &message_id, found, &note)?;
                 seen::insert(&app.db, &print)?;
-                return Ok(vec![text_to(&sender, reply)]);
+                return Ok(reply.map(|r| text_to(&sender, r)).into_iter().collect());
             }
             // Commands are recorded first, so a crash can lose one (the user
             // asks again) but never run a delete twice.
@@ -273,29 +294,15 @@ fn within_limit(app: &App, sender: &str) -> anyhow::Result<bool> {
         .charge(sender, now() / 86_400, app.config.daily_limit)
 }
 
-fn save_media(app: &App, reel: &NewReel) -> anyhow::Result<String> {
-    let url = reel.source_url.as_deref();
-    Ok(match app.db.insert_reel(reel)? {
-        InsertOutcome::Inserted(id) => {
+/// A reel that is new gets no reply here: the worker says what became of it.
+fn save_media(app: &App, reel: &NewReel) -> anyhow::Result<Option<String>> {
+    match app.db.insert_reel(reel)? {
+        InsertOutcome::Inserted(_) => {
             app.work.notify_one();
-            match url {
-                None => {
-                    format!("Saved #{id} from its text only (Instagram sent no video), processing.")
-                }
-                // A page rather than a media file: it is kept as a link.
-                Some(u)
-                    if app.services.opener.is_none()
-                        && links::lasting(u).is_some()
-                        && reel.caption.is_empty()
-                        && reel.note.is_empty() =>
-                {
-                    format!("Saved #{id}.\n{}", replies::LINK_TIP)
-                }
-                Some(_) => format!("Saved #{id}, processing."),
-            }
+            Ok(None)
         }
-        seen => already_saved(app, seen, url, !reel.note.is_empty())?,
-    })
+        seen => already_saved(app, seen, reel.source_url.as_deref(), !reel.note.is_empty()),
+    }
 }
 
 fn already_saved(
@@ -303,7 +310,7 @@ fn already_saved(
     outcome: InsertOutcome,
     url: Option<&str>,
     with_note: bool,
-) -> anyhow::Result<String> {
+) -> anyhow::Result<Option<String>> {
     let id = outcome.id();
     let reel = app.db.get_reel(id)?;
     let updated = matches!(outcome, InsertOutcome::Updated(_));
@@ -320,10 +327,10 @@ fn already_saved(
                 files::remove_reel_files(&app.config.data_dir, id);
             }
             app.work.notify_one();
-            return Ok(format!("Trying #{id} again."));
+            return Ok(None);
         }
     }
-    Ok(match outcome {
+    Ok(Some(match outcome {
         InsertOutcome::Updated(_) => {
             app.work.notify_one();
             if with_note {
@@ -336,7 +343,7 @@ fn already_saved(
             format!("Already saved as #{id}. Its note is full, so I couldn't add that.")
         }
         _ => format!("Already saved as #{id}."),
-    })
+    }))
 }
 
 fn save_links(
@@ -345,7 +352,7 @@ fn save_links(
     message_id: &str,
     found: Vec<String>,
     note: &str,
-) -> anyhow::Result<String> {
+) -> anyhow::Result<Option<String>> {
     let mut lines = Vec::new();
     for (index, link) in (0u32..).zip(found.into_iter().take(MAX_LINKS_PER_MESSAGE)) {
         if !within_limit(app, sender)? {
@@ -360,19 +367,10 @@ fn save_links(
             note: truncate(note, MAX_NOTE_BYTES).to_string(),
             ..NewReel::default()
         })?;
-        lines.push(match outcome {
-            InsertOutcome::Inserted(id) => {
-                app.work.notify_one();
-                match app.services.opener {
-                    Some(_) => format!("Saved #{id}, processing."),
-                    None => format!("Saved #{id}."),
-                }
-            }
-            seen => already_saved(app, seen, Some(&link), !note.is_empty())?,
-        });
+        match outcome {
+            InsertOutcome::Inserted(_) => app.work.notify_one(),
+            seen => lines.extend(already_saved(app, seen, Some(&link), !note.is_empty())?),
+        }
     }
-    if note.is_empty() && app.services.opener.is_none() {
-        lines.push(replies::LINK_TIP.to_string());
-    }
-    Ok(lines.join("\n"))
+    Ok((!lines.is_empty()).then(|| lines.join("\n")))
 }

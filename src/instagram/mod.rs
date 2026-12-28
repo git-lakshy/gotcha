@@ -77,8 +77,9 @@ pub struct Card {
     /// At most 80 characters, as is the subtitle.
     pub title: String,
     pub subtitle: String,
-    /// Opened by the button.
-    pub link: String,
+    /// Opened by the button, which says `action`.
+    pub link: Option<String>,
+    pub action: &'static str,
     /// Address of a picture. Instagram follows no redirect to it.
     pub picture: Option<String>,
 }
@@ -97,4 +98,14 @@ pub trait Messenger: Send + Sync {
         cards: &[Card],
         more: bool,
     ) -> Result<(), StageError>;
+    /// An address that works now for something a person shared in the chat: the
+    /// one it came with stops working after a while.
+    async fn shared_file(&self, _sender: &str, _message: &str, _index: u32) -> Option<String> {
+        None
+    }
+    /// Puts a small JPEG where Instagram can fetch it for a card. The same `name`
+    /// stands for the same picture.
+    async fn host_picture(&self, _name: &str, _jpeg: Vec<u8>) -> Option<String> {
+        None
+    }
 }

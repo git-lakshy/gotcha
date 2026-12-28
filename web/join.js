@@ -4,7 +4,7 @@
   const form = document.querySelector('.signup'), input = form.querySelector('input');
   const status = document.querySelector('[role="status"]');
   const SAID = {
-    400: 'Enter an email address.',
+    400: 'Enter an Instagram username, like @gotcha.on.',
     429: 'Too many people at once. Try again in a minute.',
   };
 
@@ -12,14 +12,13 @@
     e.preventDefault();
     const button = form.querySelector('button');
     button.disabled = true;
-    let ok = false, code = 0, already = false;
+    let ok = false, code = 0;
     try {
-      const answer = await fetch('waitlist', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ contact: input.value }) });
+      const answer = await fetch('waitlist', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username: input.value }) });
       ok = answer.ok; code = answer.status;
-      if (ok) already = (await answer.json()).already;
     } catch { /* offline: the message below says to try again */ }
     button.disabled = false;
-    status.textContent = ok ? (already ? 'You are already on the list.' : 'You are on the list.') : SAID[code] || 'That did not go through. Try again in a minute.';
+    status.textContent = ok ? 'You are on the list.' : SAID[code] || 'That did not go through. Try again in a minute.';
     if (ok) form.reset();
   });
 

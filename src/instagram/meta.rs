@@ -332,8 +332,11 @@ impl Messenger for Meta {
             let mut element = json!({
                 "title": card.title,
                 "subtitle": card.subtitle,
-                "buttons": [{"type": "web_url", "title": "Watch", "url": card.link}],
             });
+            if let Some(link) = &card.link {
+                element["buttons"] =
+                    json!([{"type": "web_url", "title": card.action, "url": link}]);
+            }
             if let Some(picture) = &card.picture {
                 element["image_url"] = json!(picture);
             }
