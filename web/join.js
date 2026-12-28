@@ -4,7 +4,7 @@
   const form = document.querySelector('.signup'), input = form.querySelector('input');
   const status = document.querySelector('[role="status"]');
   const SAID = {
-    400: 'Enter an Instagram username, like @gotcha.on.',
+    400: 'Enter an Instagram username, a profile link or an email address.',
     429: 'Too many people at once. Try again in a minute.',
   };
 
@@ -14,7 +14,7 @@
     button.disabled = true;
     let ok = false, code = 0;
     try {
-      const answer = await fetch('waitlist', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username: input.value }) });
+      const answer = await fetch('waitlist', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ contact: input.value }) });
       ok = answer.ok; code = answer.status;
     } catch { /* offline: the message below says to try again */ }
     button.disabled = false;

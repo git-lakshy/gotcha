@@ -44,6 +44,7 @@ pub async fn look(app: &Arc<App>, zernio: &Zernio) -> Result<(), StageError> {
         if conversation.updated_at <= start || conversation.updated_at == updated_at {
             continue;
         }
+        app.note_follower(&conversation.person, conversation.follows);
         let mut read_to = read_to.to_string();
         for message in zernio.messages(&conversation.id).await? {
             if message.sent_at < read_to && !message.deleted {

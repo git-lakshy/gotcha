@@ -2,6 +2,7 @@
 
 use crate::{
     db::{Db, list_key},
+    instagram::Card,
     search::SearchQuery,
     types::{Category, Reel, now},
 };
@@ -21,7 +22,7 @@ pub(super) fn run(app: &App, sender: &str, command: Command) -> anyhow::Result<V
     let reply = match command {
         Command::Help => replies::HELP.to_string(),
         Command::Usage(usage) => usage.to_string(),
-        Command::Hello => replies::hello(db.recent(1, 0)?.first()),
+        Command::Hello => replies::hello(db.recent(1, 0)?.first(), app.follows(sender)),
         Command::Recent | Command::Category(_) | Command::Places(Some(_)) | Command::Search(_) => {
             return list(app, sender, command, Shown::default());
         }
@@ -96,12 +97,10 @@ pub(super) fn run(app: &App, sender: &str, command: Command) -> anyhow::Result<V
         }
         Command::Send(id) => match db.get_reel(id)? {
             None => no_reel(id),
-            Some(reel) => {
-                return Ok(match give_back(app, sender, &reel) {
-                    Outgoing::Cards { .. } => whole(app, sender, &reel),
-                    back => vec![back],
-                });
-            }
+            Some(reel) => match give_back(app, sender, &reel) {
+                Some(back) => return Ok(vec![back]),
+                None => replies::info(&reel, now()),
+            },
         },
     };
     Ok(vec![text_to(sender, reply)])
@@ -170,7 +169,7 @@ fn list(app: &App, sender: &str, ask: Command, mut shown: Shown) -> anyhow::Resu
                 let search = Command::Search(format!("places {city}"));
                 list(app, sender, search, shown)
             }
-            ask => Ok(vec![text_to(sender, nothing(db, &ask)?)]),
+            ask => Ok(vec![text_to(sender, nothing(app, sender, &ask)?)]),
         };
     }
     let more = reels.len() > replies::PAGE;
@@ -181,13 +180,17 @@ fn list(app: &App, sender: &str, ask: Command, mut shown: Shown) -> anyhow::Resu
     shown.ids.extend(reels.iter().map(|reel| reel.id));
     shown.save(app, sender)?;
 
-    let cards = Outgoing::Cards {
-        to: sender.to_string(),
-        reels: reels.iter().map(|reel| reel.id).collect(),
-        more,
-    };
+    let to = sender.to_string();
     let text = replies::list(&header, before, &reels, more);
-    Ok(vec![text_to(sender, text), cards])
+    let cards: Vec<Card> = reels
+        .iter()
+        .filter_map(|reel| replies::card(reel, now()))
+        .collect();
+    let mut out = vec![text_to(sender, text)];
+    if !cards.is_empty() {
+        out.push(Outgoing::Cards { to, cards, more });
+    }
+    Ok(out)
 }
 
 fn header(
@@ -219,45 +222,36 @@ fn header(
 }
 
 /// The answer when there is nothing to list.
-fn nothing(db: &Db, ask: &Command) -> anyhow::Result<String> {
+fn nothing(app: &App, sender: &str, ask: &Command) -> anyhow::Result<String> {
+    let db = app.db.library(sender);
     Ok(match ask {
         Command::Category(category) => format!("Nothing in {} yet.", category.label()),
         Command::Search(query) if !db.recent(1, 0)?.is_empty() => format!(
             "Nothing saved matches \"{}\". Try fewer words, or type recent.",
             reply_line(query, 60)
         ),
-        _ => replies::hello(None),
+        _ => replies::hello(None, app.follows(sender)),
     })
 }
 
 /// What is known about a reel, then the reel. A link goes alone, because that is
 /// when Instagram shows what it leads to.
 fn whole(app: &App, sender: &str, reel: &Reel) -> Vec<Outgoing> {
-    vec![
-        text_to(sender, replies::info(reel, now())),
-        give_back(app, sender, reel),
-    ]
+    let info = text_to(sender, replies::info(reel, now()));
+    let back = give_back(app, sender, reel);
+    [Some(info), back].into_iter().flatten().collect()
 }
 
-/// The best way to give a reel back: its page, else the stored video, else a card
-/// with whatever there is of it.
-fn give_back(app: &App, sender: &str, reel: &Reel) -> Outgoing {
+/// The best way to give a reel back: its page, else the stored video.
+fn give_back(app: &App, sender: &str, reel: &Reel) -> Option<Outgoing> {
     if let Some(link) = replies::link_of(reel) {
-        return text_to(sender, link);
+        return Some(text_to(sender, link));
     }
-    let to = sender.to_string();
-    let stored = reel.video_path.as_deref().is_some_and(|path| {
-        files::is_video(path) && files::resolve(&app.config.data_dir, path).is_some()
-    });
-    if stored && app.config.public_base_url.is_some() && app.signer.is_some() {
-        return Outgoing::Video {
-            to,
-            reel_id: reel.id,
-        };
-    }
-    Outgoing::Cards {
-        to,
-        reels: vec![reel.id],
-        more: false,
-    }
+    let path = reel.video_path.as_deref()?;
+    files::resolve(&app.config.data_dir, path)?;
+    let can_send = files::is_video(path) && app.config.public_base_url.is_some();
+    (can_send && app.signer.is_some()).then(|| Outgoing::Video {
+        to: sender.to_string(),
+        reel_id: reel.id,
+    })
 }

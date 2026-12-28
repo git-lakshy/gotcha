@@ -36,6 +36,8 @@ use crate::{
 
 pub const LIST_PAGE: u32 = 200;
 
+const MAX_FOLLOWERS: usize = 10_000;
+
 pub struct Services {
     /// Absent when Instagram is not configured; replies are then dropped.
     pub messenger: Option<Arc<dyn Messenger>>,
@@ -63,6 +65,8 @@ pub struct App {
     /// Makes "was this message handled?" and handling it one step.
     events: Mutex<()>,
     strangers: Mutex<HashSet<String>>,
+    /// People known to follow the account, so they are not asked to.
+    followers: Mutex<HashSet<String>>,
     /// Reels a worker is on. One that is queued again meanwhile has a new job,
     /// which must wait until the old one is done.
     busy: Mutex<HashSet<i64>>,
@@ -93,6 +97,22 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl App {
+    fn note_follower(&self, person: &str, follows: bool) {
+        let mut followers = lock(&self.followers);
+        if !follows {
+            followers.remove(person);
+            return;
+        }
+        if followers.len() >= MAX_FOLLOWERS {
+            followers.clear();
+        }
+        followers.insert(person.to_string());
+    }
+
+    fn follows(&self, person: &str) -> bool {
+        lock(&self.followers).contains(person)
+    }
+
     pub fn new(config: Config, db: Db, services: Services) -> Arc<Self> {
         let secret = config.signing_secret().map(|s| s.expose().as_bytes());
         let signer = secret.map(signing::MediaSigner::new);
@@ -107,6 +127,7 @@ impl App {
             places: Notify::new(),
             events: Mutex::new(()),
             strangers: Mutex::new(HashSet::new()),
+            followers: Mutex::new(HashSet::new()),
             busy: Mutex::new(HashSet::new()),
             deliveries: Mutex::new(JoinSet::new()),
             compress: Semaphore::new(1),

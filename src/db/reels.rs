@@ -72,16 +72,6 @@ impl Db {
         Ok(reel.filter(|r| self.only().is_none_or(|s| r.sender_id == s)))
     }
 
-    /// The message a reel first came in, and its place in it.
-    pub fn attachment(&self, id: i64) -> anyhow::Result<Option<(String, u32)>> {
-        let found = self.lock().query_row(
-            "SELECT message_id, attachment_index FROM reels WHERE id = ?1",
-            [id],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        );
-        Ok(found.optional()?)
-    }
-
     /// Newest first.
     pub fn recent(&self, limit: u32, offset: u32) -> anyhow::Result<Vec<Reel>> {
         let conn = self.lock();

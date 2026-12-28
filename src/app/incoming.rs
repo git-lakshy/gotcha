@@ -71,7 +71,8 @@ fn invite(app: &App, sender: &str) -> anyhow::Result<Option<Outgoing>> {
         return Ok(None);
     }
     seen::insert(&app.db, &print)?;
-    Ok(Some(text_to(sender, replies::waitlist(url))))
+    let text = replies::waitlist(url, app.follows(sender));
+    Ok(Some(text_to(sender, text)))
 }
 
 /// True once per `what`, with a ceiling so that strangers cannot grow memory.
@@ -294,29 +295,26 @@ fn within_limit(app: &App, sender: &str) -> anyhow::Result<bool> {
         .charge(sender, now() / 86_400, app.config.daily_limit)
 }
 
-/// A reel that is new gets no reply here: the worker says what became of it.
+/// Saving is silent. The answer is about what could not be kept.
 fn save_media(app: &App, reel: &NewReel) -> anyhow::Result<Option<String>> {
     match app.db.insert_reel(reel)? {
         InsertOutcome::Inserted(_) => {
             app.work.notify_one();
             Ok(None)
         }
-        seen => already_saved(app, seen, reel.source_url.as_deref(), !reel.note.is_empty()),
+        seen => save_again(app, seen, reel.source_url.as_deref()),
     }
 }
 
-fn already_saved(
+fn save_again(
     app: &App,
     outcome: InsertOutcome,
     url: Option<&str>,
-    with_note: bool,
 ) -> anyhow::Result<Option<String>> {
     let id = outcome.id();
-    let reel = app.db.get_reel(id)?;
     let updated = matches!(outcome, InsertOutcome::Updated(_));
-    let failed = reel
-        .as_ref()
-        .is_some_and(|r| r.status == ReelStatus::Failed);
+    let reel = app.db.get_reel(id)?;
+    let failed = reel.is_some_and(|r| r.status == ReelStatus::Failed);
     // Sharing a reel that failed again brings a link that still works, and new
     // words give it something to be filed by.
     if failed && (url.is_some() || updated) {
@@ -330,20 +328,11 @@ fn already_saved(
             return Ok(None);
         }
     }
-    Ok(Some(match outcome {
-        InsertOutcome::Updated(_) => {
-            app.work.notify_one();
-            if with_note {
-                format!("Added your note to #{id}.")
-            } else {
-                format!("Already saved as #{id}.")
-            }
-        }
-        InsertOutcome::NoteFull(_) => {
-            format!("Already saved as #{id}. Its note is full, so I couldn't add that.")
-        }
-        _ => format!("Already saved as #{id}."),
-    }))
+    if updated {
+        app.work.notify_one();
+    }
+    let full = matches!(outcome, InsertOutcome::NoteFull(_));
+    Ok(full.then(|| replies::note_full(id)))
 }
 
 fn save_links(
@@ -369,7 +358,7 @@ fn save_links(
         })?;
         match outcome {
             InsertOutcome::Inserted(_) => app.work.notify_one(),
-            seen => lines.extend(already_saved(app, seen, Some(&link), !note.is_empty())?),
+            seen => lines.extend(save_again(app, seen, Some(&link))?),
         }
     }
     Ok((!lines.is_empty()).then(|| lines.join("\n")))
