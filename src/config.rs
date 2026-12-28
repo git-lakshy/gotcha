@@ -46,9 +46,16 @@ impl LlmProvider {
 }
 
 #[derive(Debug, Clone)]
-pub struct InstagramConfig {
+pub struct WebhookSecrets {
     pub app_secret: Secret,
     pub verify_token: Secret,
+}
+
+#[derive(Debug, Clone)]
+pub struct InstagramConfig {
+    /// Only for having messages delivered. With the token alone they are asked for,
+    /// and then Meta wants neither a published app nor a review.
+    pub webhook: Option<WebhookSecrets>,
     pub access_token: Secret,
     /// Own account id; webhook events for any other recipient are ignored.
     pub account_id: Option<String>,
@@ -220,17 +227,25 @@ impl Config {
             get("IG_ACCESS_TOKEN"),
         ) {
             (None, None, None) => None,
-            (Some(app_secret), Some(verify_token), Some(access_token)) => Some(InstagramConfig {
-                app_secret: Secret(app_secret),
-                verify_token: Secret(verify_token),
-                access_token: Secret(access_token),
-                account_id: get("IG_ACCOUNT_ID"),
-                api_base: trim_slash(
-                    get("IG_API_BASE")
-                        .unwrap_or_else(|| "https://graph.instagram.com/v27.0".into()),
-                ),
-            }),
-            _ => bail!("set all of IG_APP_SECRET, IG_VERIFY_TOKEN and IG_ACCESS_TOKEN, or none"),
+            (app_secret, verify_token, Some(access_token))
+                if app_secret.is_some() == verify_token.is_some() =>
+            {
+                Some(InstagramConfig {
+                    webhook: app_secret
+                        .zip(verify_token)
+                        .map(|(secret, verify)| WebhookSecrets {
+                            app_secret: Secret(secret),
+                            verify_token: Secret(verify),
+                        }),
+                    access_token: Secret(access_token),
+                    account_id: get("IG_ACCOUNT_ID"),
+                    api_base: trim_slash(
+                        get("IG_API_BASE")
+                            .unwrap_or_else(|| "https://graph.instagram.com/v27.0".into()),
+                    ),
+                })
+            }
+            _ => bail!("set IG_ACCESS_TOKEN alone, or with both IG_APP_SECRET and IG_VERIFY_TOKEN"),
         };
 
         let zernio = get("ZERNIO_API_KEY").map(|key| ZernioConfig {
@@ -326,7 +341,11 @@ impl Config {
     pub fn signing_secret(&self) -> Option<&Secret> {
         self.instagram
             .as_ref()
-            .map(|i| &i.app_secret)
+            .map(|i| {
+                i.webhook
+                    .as_ref()
+                    .map_or(&i.access_token, |w| &w.app_secret)
+            })
             .or(self.zernio.as_ref().map(|z| &z.api_key))
     }
 

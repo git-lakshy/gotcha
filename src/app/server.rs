@@ -198,7 +198,12 @@ async fn verify_webhook(
     State(app): State<Arc<App>>,
     Query(params): Query<HashMap<String, String>>,
 ) -> Response {
-    let Some(instagram) = &app.config.instagram else {
+    let Some(instagram) = app
+        .config
+        .instagram
+        .as_ref()
+        .and_then(|i| i.webhook.as_ref())
+    else {
         return StatusCode::NOT_FOUND.into_response();
     };
     let param = |name: &str| params.get(name).map(String::as_str).unwrap_or_default();
@@ -234,7 +239,12 @@ async fn receive_webhook(
     request: Request,
     gates: WebhookGates,
 ) -> Response {
-    let Some(instagram) = &app.config.instagram else {
+    let Some(instagram) = app
+        .config
+        .instagram
+        .as_ref()
+        .and_then(|i| i.webhook.as_ref())
+    else {
         return StatusCode::NOT_FOUND.into_response();
     };
     // Without one there is no point in reading the body at all.

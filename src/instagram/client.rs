@@ -16,7 +16,7 @@ use reqwest::{RequestBuilder, StatusCode};
 use serde_json::{Value, json};
 use url::Url;
 
-use super::Messenger;
+use super::{Conversation, Inbox, Listed, Messenger, delivery, is_plain, rows};
 use crate::{config::Secret, error::StageError, types::truncate};
 
 /// Instagram's limit for one message, in bytes of UTF-8.
@@ -24,7 +24,8 @@ const MAX_MESSAGE_BYTES: usize = 1000;
 /// Keeps one runaway reply from flooding the chat.
 const MAX_PARTS: usize = 10;
 const CUT_MARK: &str = "…";
-const MAX_RESPONSE_BYTES: usize = 64 * 1024;
+/// Twenty messages with the long addresses of what was shared in them.
+const MAX_RESPONSE_BYTES: usize = 512 * 1024;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 const SEND_RETRIES: [Duration; 2] = [Duration::from_secs(1), Duration::from_secs(4)];
@@ -42,6 +43,8 @@ pub struct InstagramClient {
     refresh_url: Url,
     token: RwLock<Secret>,
     send_retries: [Duration; 2],
+    /// The bot's own id, once asked for.
+    own_id: tokio::sync::OnceCell<String>,
 }
 
 impl InstagramClient {
@@ -89,6 +92,7 @@ impl InstagramClient {
             api_base: base.as_str().trim_end_matches('/').to_owned(),
             token: RwLock::new(access_token),
             send_retries: SEND_RETRIES,
+            own_id: tokio::sync::OnceCell::new(),
         })
     }
 
@@ -191,6 +195,113 @@ impl InstagramClient {
                 _ => return Err(error),
             }
         }
+    }
+}
+
+/// What was shared in a listed message. Meta gives only the address of the picture
+/// or video, without the caption.
+fn shared(message: &Value) -> Vec<Value> {
+    let list = |key: &str| message.get(key).into_iter().flat_map(rows);
+    let text = |value: &Value, at: &str| {
+        let text = value.pointer(at).and_then(Value::as_str);
+        text.filter(|t| !t.is_empty()).map(str::to_owned)
+    };
+    let attached = list("attachments").filter_map(|a| {
+        let video = text(a, "/video_data/url");
+        let url = video.or_else(|| text(a, "/image_data/url"))?;
+        Some(json!({"type": "ig_reel", "payload": {"url": url}}))
+    });
+    let links = list("shares").filter_map(|s| {
+        let url = text(s, "/link")?;
+        let title = text(s, "/description").or_else(|| text(s, "/name"));
+        Some(json!({"type": "ig_reel", "payload": {"url": url, "title": title}}))
+    });
+    let mut found: Vec<Value> = Vec::new();
+    for one in links.chain(attached) {
+        if !found
+            .iter()
+            .any(|f| f.pointer("/payload/url") == one.pointer("/payload/url"))
+        {
+            found.push(one);
+        }
+    }
+    found
+}
+
+impl InstagramClient {
+    async fn own_id(&self) -> Result<&str, StageError> {
+        let id = self.own_id.get_or_try_init(|| self.account_id()).await?;
+        Ok(id)
+    }
+
+    async fn read(&self, path: &str, query: &[(&str, &str)]) -> Result<Value, StageError> {
+        let token = self.token();
+        let request = self
+            .http
+            .get(format!("{}{path}", self.api_base))
+            .query(query)
+            .bearer_auth(token.expose());
+        execute(request, &token).await
+    }
+}
+
+/// Needs the token and nothing else: no webhook, so no published app.
+#[async_trait]
+impl Inbox for InstagramClient {
+    fn name(&self) -> &'static str {
+        "meta"
+    }
+
+    async fn conversations(&self) -> Result<Vec<Conversation>, StageError> {
+        let query = [
+            ("platform", "instagram"),
+            ("fields", "id,updated_time"),
+            ("limit", "50"),
+        ];
+        let page = self.read("/me/conversations", &query).await?;
+        let text = |value: &Value, key: &str| {
+            let text = value.get(key).and_then(Value::as_str);
+            text.unwrap_or_default().to_string()
+        };
+        Ok(rows(&page)
+            .map(|c| Conversation {
+                id: text(c, "id"),
+                updated_at: text(c, "updated_time"),
+            })
+            .filter(|c| is_plain(&c.id) && !c.updated_at.is_empty())
+            .collect())
+    }
+
+    async fn messages(&self, conversation: &str) -> Result<Vec<Listed>, StageError> {
+        if !is_plain(conversation) {
+            return Ok(Vec::new());
+        }
+        let me = self.own_id().await?;
+        // Meta tells the content of the newest 20 only.
+        let fields = "messages.limit(20){id,created_time,from,message,attachments,shares}";
+        let page = self
+            .read(&format!("/{conversation}"), &[("fields", fields)])
+            .await?;
+        let mut messages: Vec<Listed> = page
+            .get("messages")
+            .into_iter()
+            .flat_map(rows)
+            .filter_map(|m| {
+                let sender = m.pointer("/from/id")?.as_str()?;
+                if sender == me {
+                    return None;
+                }
+                let text = m.get("message").filter(|t| t.as_str() != Some(""));
+                let id = m.get("id")?.as_str()?;
+                Some(Listed {
+                    sent_at: m.get("created_time")?.as_str()?.to_string(),
+                    deleted: false,
+                    body: delivery(sender, me, id, text, shared(m), false),
+                })
+            })
+            .collect();
+        messages.reverse();
+        Ok(messages)
     }
 }
 
@@ -865,5 +976,55 @@ mod tests {
         let error = slow.send_text("1", "x").await.unwrap_err();
         assert!(error.is_transient());
         assert_eq!(server.received_requests().await.unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn messages_are_asked_for_with_the_token_alone() {
+        use crate::instagram::{InboundEvent, parse_events};
+        let server = MockServer::start().await;
+        let answers = [
+            ("/me", json!({"user_id": "999", "username": "bot"})),
+            (
+                "/me/conversations",
+                json!({"data": [
+                {"id": "aWdf_c-1=", "updated_time": "2026-01-01T10:00:00+0000"},
+                {"id": "../me", "updated_time": "2026-01-01T10:00:00+0000"}]}),
+            ),
+            (
+                "/aWdf_c-1=",
+                json!({"id": "aWdf_c-1=", "messages": {"data": [
+                {"id": "m3", "created_time": "2026-01-01T10:00:03+0000", "from": {"id": "111"}, "message": "momos"},
+                {"id": "m2", "created_time": "2026-01-01T10:00:02+0000", "from": {"id": "999"}, "message": "Saved #1."},
+                {"id": "m1", "created_time": "2026-01-01T10:00:01+0000", "from": {"id": "111"}, "message": "",
+                 "shares": {"data": [{"link": "https://lookaside.fbsbx.com/ig_messaging_cdn/?asset_id=1"}]},
+                 "attachments": {"data": [{"video_data": {"url": "https://lookaside.fbsbx.com/ig_messaging_cdn/?asset_id=1"}}]}}]}}),
+            ),
+        ];
+        for (at, body) in answers {
+            Mock::given(method("GET"))
+                .and(path(at))
+                .and(header("authorization", "Bearer t0ken"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(body))
+                .mount(&server)
+                .await;
+        }
+        let client = InstagramClient::new(&server.uri(), Secret::new("t0ken")).unwrap();
+        let conversations = client.conversations().await.unwrap();
+        assert_eq!(conversations.len(), 1, "an id that is a path is dropped");
+        let listed = client.messages(&conversations[0].id).await.unwrap();
+        let events: Vec<_> = listed
+            .iter()
+            .flat_map(|m| parse_events(m.body.to_string().as_bytes()).unwrap())
+            .collect();
+        // Oldest first, without the bot's own; what was shared comes once.
+        let [
+            InboundEvent::Media { url, sender_id, .. },
+            InboundEvent::Text { text, .. },
+        ] = events.as_slice()
+        else {
+            panic!("{events:?}");
+        };
+        assert!(url.as_deref().unwrap().contains("asset_id=1"));
+        assert_eq!((sender_id.as_str(), text.as_str()), ("111", "momos"));
     }
 }

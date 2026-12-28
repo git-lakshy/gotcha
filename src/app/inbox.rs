@@ -1,51 +1,47 @@
-//! Asks Zernio for new messages, for a server that has no public address they
-//! could be delivered to.
+//! Asks Meta or Zernio for new messages, for a server that has no public address
+//! they could be delivered to, or a Meta app that is not published.
 
 use std::{sync::Arc, time::Duration};
 
 use tokio::sync::watch;
 
-use crate::{error::StageError, zernio::Zernio};
+use crate::{error::StageError, instagram::Inbox};
 
 use super::{App, blocking, bot, stopped};
 
-/// 15 of the 60 requests a minute that Zernio allows; replies need some too.
+/// 15 of the 60 requests a minute that Zernio allows; replies need some too. Meta
+/// allows two a second.
 const EVERY: Duration = Duration::from_secs(4);
 const LONGEST: Duration = Duration::from_secs(5 * 60);
-/// Messages from before the bot was first connected are not answered.
-const START: &str = "zernio:start";
-
 fn failed(e: anyhow::Error) -> StageError {
     StageError::Transient(e)
 }
 
-fn place(conversation: &str) -> String {
-    format!("zernio:read:{conversation}")
-}
-
 /// One look at every conversation that changed. Handling a message twice does
 /// nothing, so after a crash it is simply read again.
-pub async fn look(app: &Arc<App>, zernio: &Zernio) -> Result<(), StageError> {
-    let conversations = zernio.conversations().await?;
-    let start = match app.db.kv_get(START).map_err(failed)? {
+pub async fn look(app: &Arc<App>, inbox: &dyn Inbox) -> Result<(), StageError> {
+    let conversations = inbox.conversations().await?;
+    // Messages from before the bot was first connected are not answered.
+    let start_key = format!("{}:start", inbox.name());
+    let start = match app.db.kv_get(&start_key).map_err(failed)? {
         Some(start) => start,
         None => {
-            // Times are Zernio's own and all written alike, so they compare as text.
+            // Times are the sender's own and all written alike, so they compare as text.
             let newest = conversations.iter().map(|c| c.updated_at.as_str()).max();
             let newest = newest.unwrap_or("0").to_string();
-            app.db.kv_set(START, &newest).map_err(failed)?;
+            app.db.kv_set(&start_key, &newest).map_err(failed)?;
             newest
         }
     };
     for conversation in conversations {
-        let key = place(&conversation.id);
+        let key = format!("{}:read:{}", inbox.name(), conversation.id);
         let kept = app.db.kv_get(&key).map_err(failed)?.unwrap_or_default();
         let (updated_at, read_to) = kept.split_once(' ').unwrap_or(("", &start));
         if conversation.updated_at <= start || conversation.updated_at == updated_at {
             continue;
         }
         let mut read_to = read_to.to_string();
-        for message in zernio.messages(&conversation.id).await? {
+        for message in inbox.messages(&conversation.id).await? {
             if message.sent_at < read_to && !message.deleted {
                 continue;
             }
@@ -68,11 +64,11 @@ pub async fn look(app: &Arc<App>, zernio: &Zernio) -> Result<(), StageError> {
     Ok(())
 }
 
-pub async fn run(app: Arc<App>, zernio: Arc<Zernio>, mut shutdown: watch::Receiver<bool>) {
+pub async fn run(app: Arc<App>, inbox: Arc<dyn Inbox>, mut shutdown: watch::Receiver<bool>) {
     let mut wait = EVERY;
     loop {
         tokio::select! {
-            result = look(&app, &zernio) => match result {
+            result = look(&app, inbox.as_ref()) => match result {
                 Ok(()) => wait = EVERY,
                 Err(e) => {
                     wait = (wait * 2).min(LONGEST);

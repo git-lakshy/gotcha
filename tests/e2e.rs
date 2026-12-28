@@ -2717,7 +2717,7 @@ async fn messages_are_asked_for_without_a_public_address() {
                 .mount(&server)
                 .await;
         }
-        inbox::look(&h.app, &zernio).await.unwrap();
+        inbox::look(&h.app, zernio.as_ref()).await.unwrap();
         h.app.flush_deliveries().await;
         let asked = server.received_requests().await.unwrap().len();
         (h.messenger.take(), asked)

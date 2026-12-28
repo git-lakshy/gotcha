@@ -127,10 +127,12 @@ impl App {
     pub fn redact(&self, error: impl std::fmt::Display) -> String {
         let mut out = text::redact_queries(&error.to_string());
         let c = &self.config;
-        let instagram = c
-            .instagram
-            .iter()
-            .flat_map(|i| [&i.app_secret, &i.verify_token, &i.access_token]);
+        let instagram = c.instagram.iter().flat_map(|i| {
+            let webhook = i.webhook.iter();
+            webhook
+                .flat_map(|w| [&w.app_secret, &w.verify_token])
+                .chain([&i.access_token])
+        });
         for secret in instagram
             .chain(c.api_token.iter())
             .chain(c.anthropic_api_key.iter())

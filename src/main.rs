@@ -23,7 +23,7 @@ use reel_bot::{
     download::Downloader,
     extract::build_extractor,
     geocode::{Geocoder, Nominatim},
-    instagram::{InstagramClient, Messenger},
+    instagram::{Inbox, InstagramClient, Messenger},
     media, open,
     routes::build_routes,
     search::SearchQuery,
@@ -380,7 +380,7 @@ fn warn_about_gaps(config: &Config) {
             "ZERNIO_ACCOUNT_ID IS NOT SET: nobody is answered. Run whoami to see the id."
         ),
         None if config.instagram.is_none() => tracing::warn!(
-            "INSTAGRAM IS NOT CONNECTED: no messages in or out. Set ZERNIO_API_KEY and ZERNIO_ACCOUNT_ID, or the IG_ settings of your own Meta app."
+            "INSTAGRAM IS NOT CONNECTED: no messages in or out. Set ZERNIO_API_KEY and ZERNIO_ACCOUNT_ID, or IG_ACCESS_TOKEN of your own Meta app."
         ),
         _ => {}
     }
@@ -400,6 +400,18 @@ fn warn_about_gaps(config: &Config) {
     if !config.bind_addr.ip().is_loopback() {
         tracing::warn!(address = %config.bind_addr, "listening beyond this machine; put an HTTPS proxy in front");
     }
+}
+
+/// Where to ask for messages, when they cannot be delivered to this server.
+fn asked_inbox(app: &App, client: Option<&Arc<InstagramClient>>) -> Option<Arc<dyn Inbox>> {
+    let public = app.config.public_base_url.is_some();
+    let instagram = app.config.instagram.as_ref();
+    if let Some(client) = client {
+        let delivered = public && instagram.is_some_and(|i| i.webhook.is_some());
+        return (!delivered).then(|| Arc::clone(client) as Arc<dyn Inbox>);
+    }
+    let zernio = app.services.zernio.as_ref()?;
+    (!public).then(|| Arc::clone(zernio) as Arc<dyn Inbox>)
 }
 
 async fn serve(config: Config) -> anyhow::Result<()> {
@@ -428,13 +440,8 @@ async fn serve(config: Config) -> anyhow::Result<()> {
     for home in 0..app.services.routes.len() {
         tasks.spawn(worker::run(Arc::clone(&app), home, stopped.clone()));
     }
-    // Without a public address nothing can be delivered here, so it is asked for.
-    if let (Some(zernio), None) = (&app.services.zernio, &app.config.public_base_url) {
-        tasks.spawn(inbox::run(
-            Arc::clone(&app),
-            Arc::clone(zernio),
-            stopped.clone(),
-        ));
+    if let Some(inbox) = asked_inbox(&app, client.as_ref()) {
+        tasks.spawn(inbox::run(Arc::clone(&app), inbox, stopped.clone()));
     }
     tasks.spawn(background::purge_loop(Arc::clone(&app), stopped.clone()));
     if let Some(client) = client {
@@ -770,7 +777,11 @@ async fn doctor() -> anyhow::Result<()> {
             report(
                 true,
                 "instagram",
-                "app secret, verify token and access token are set",
+                if i.webhook.is_some() {
+                    "your own Meta app: messages are delivered here"
+                } else {
+                    "your own Meta app: messages are asked for with its token"
+                },
             );
             report(
                 i.account_id.is_some(),
@@ -784,7 +795,7 @@ async fn doctor() -> anyhow::Result<()> {
             report(
                 false,
                 "instagram",
-                "not connected: set ZERNIO_API_KEY (no Meta app needed), or the IG_ settings",
+                "not connected: set ZERNIO_API_KEY (no Meta app needed), or IG_ACCESS_TOKEN",
             );
         }
     }
