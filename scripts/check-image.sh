@@ -12,7 +12,7 @@ tone=(-f lavfi -i sine=frequency=440:duration=3)
 make "${tone[@]}" -c:v libx264 -pix_fmt yuv420p -c:a aac "$dir/h264.mp4"
 make "${tone[@]}" -c:v libx265 -x265-params log-level=none -tag:v hvc1 -pix_fmt yuv420p -c:a aac "$dir/hevc.mp4"
 make "${tone[@]}" -c:v libvpx-vp9 -deadline realtime -cpu-used 8 -c:a libopus "$dir/vp9.webm"
-make "${tone[@]}" -c:v libaom-av1 -usage realtime -cpu-used 9 -c:a aac "$dir/av1.mp4"
+make "${tone[@]}" -c:v libaom-av1 -usage realtime -cpu-used 8 -c:a aac "$dir/av1.mp4"
 make -c:v libx264 -pix_fmt yuv420p "$dir/silent.mp4"
 for kind in jpg png webp; do make -frames:v 1 "$dir/picture.$kind"; done
 
