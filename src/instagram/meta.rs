@@ -16,7 +16,7 @@ use reqwest::{RequestBuilder, StatusCode};
 use serde_json::{Value, json};
 use url::Url;
 
-use super::{Conversation, Inbox, Listed, Messenger, delivery, is_plain, rows};
+use super::{Card, Conversation, Inbox, Listed, Messenger, delivery, is_plain, rows};
 use crate::{config::Secret, error::StageError, types::truncate};
 
 /// Instagram's limit for one message, in bytes of UTF-8.
@@ -36,7 +36,7 @@ pub struct RefreshedToken {
     pub expires_in_secs: u64,
 }
 
-pub struct InstagramClient {
+pub struct Meta {
     http: reqwest::Client,
     /// Without a trailing slash.
     api_base: String,
@@ -47,7 +47,7 @@ pub struct InstagramClient {
     own_id: tokio::sync::OnceCell<String>,
 }
 
-impl InstagramClient {
+impl Meta {
     /// `api_base` includes the version, e.g. `https://graph.instagram.com/v27.0`.
     pub fn new(api_base: &str, access_token: Secret) -> anyhow::Result<Self> {
         Self::with_timeout(api_base, access_token, REQUEST_TIMEOUT)
@@ -228,7 +228,7 @@ fn shared(message: &Value) -> Vec<Value> {
     found
 }
 
-impl InstagramClient {
+impl Meta {
     async fn own_id(&self) -> Result<&str, StageError> {
         let id = self.own_id.get_or_try_init(|| self.account_id()).await?;
         Ok(id)
@@ -247,7 +247,7 @@ impl InstagramClient {
 
 /// Needs the token and nothing else: no webhook, so no published app.
 #[async_trait]
-impl Inbox for InstagramClient {
+impl Inbox for Meta {
     fn name(&self) -> &'static str {
         "meta"
     }
@@ -306,7 +306,7 @@ impl Inbox for InstagramClient {
 }
 
 #[async_trait]
-impl Messenger for InstagramClient {
+impl Messenger for Meta {
     async fn send_text(&self, recipient_id: &str, text: &str) -> Result<(), StageError> {
         for part in split_message(text) {
             self.send(recipient_id, json!({"text": part})).await?;
@@ -319,6 +319,24 @@ impl Messenger for InstagramClient {
             return Err(unexpected("the video link must be https"));
         }
         let message = json!({"attachment": {"type": "video", "payload": {"url": url}}});
+        self.send(recipient_id, message).await
+    }
+
+    async fn send_cards(&self, recipient_id: &str, cards: &[Card]) -> Result<(), StageError> {
+        let element = |card: &Card| {
+            let mut element = json!({
+                "title": card.title,
+                "subtitle": card.subtitle,
+                "buttons": [{"type": "web_url", "title": "Watch", "url": card.link}],
+            });
+            if let Some(picture) = &card.picture {
+                element["image_url"] = json!(picture);
+            }
+            element
+        };
+        let elements: Vec<Value> = cards.iter().map(element).collect();
+        let payload = json!({"template_type": "generic", "elements": elements});
+        let message = json!({"attachment": {"type": "template", "payload": payload}});
         self.send(recipient_id, message).await
     }
 }
@@ -506,13 +524,13 @@ mod tests {
 
     const TOKEN: &str = "IGAAsupersecrettoken123";
 
-    fn client(base: &str) -> InstagramClient {
-        let mut client = InstagramClient::new(base, Secret::new(TOKEN)).unwrap();
+    fn client(base: &str) -> Meta {
+        let mut client = Meta::new(base, Secret::new(TOKEN)).unwrap();
         client.send_retries = [Duration::from_millis(1); 2];
         client
     }
 
-    async fn server_with(response: ResponseTemplate) -> (MockServer, InstagramClient) {
+    async fn server_with(response: ResponseTemplate) -> (MockServer, Meta) {
         let server = MockServer::start().await;
         Mock::given(wiremock::matchers::any())
             .respond_with(response)
@@ -553,10 +571,7 @@ mod tests {
             "http://localhost:1234",
             "http://[::1]:9",
         ] {
-            assert!(
-                InstagramClient::new(base, Secret::new("t")).is_ok(),
-                "{base}"
-            );
+            assert!(Meta::new(base, Secret::new("t")).is_ok(), "{base}");
         }
         for base in [
             "http://graph.instagram.com/v27.0",
@@ -571,12 +586,9 @@ mod tests {
             "graph.instagram.com",
             "",
         ] {
-            assert!(
-                InstagramClient::new(base, Secret::new("t")).is_err(),
-                "{base}"
-            );
+            assert!(Meta::new(base, Secret::new("t")).is_err(), "{base}");
         }
-        assert!(InstagramClient::new("https://x.example", Secret::new("")).is_err());
+        assert!(Meta::new("https://x.example", Secret::new("")).is_err());
     }
 
     #[test]
@@ -830,7 +842,7 @@ mod tests {
             .respond_with(ok().set_delay(Duration::from_secs(30)))
             .mount(&server)
             .await;
-        let client = InstagramClient::with_timeout(
+        let client = Meta::with_timeout(
             &server.uri(),
             Secret::new(TOKEN),
             Duration::from_millis(200),
@@ -967,7 +979,7 @@ mod tests {
             .respond_with(ok().set_delay(Duration::from_secs(30)))
             .mount(&server)
             .await;
-        let slow = InstagramClient::with_timeout(
+        let slow = Meta::with_timeout(
             &server.uri(),
             Secret::new(TOKEN),
             Duration::from_millis(200),
@@ -1008,7 +1020,7 @@ mod tests {
                 .mount(&server)
                 .await;
         }
-        let client = InstagramClient::new(&server.uri(), Secret::new("t0ken")).unwrap();
+        let client = Meta::new(&server.uri(), Secret::new("t0ken")).unwrap();
         let conversations = client.conversations().await.unwrap();
         assert_eq!(conversations.len(), 1, "an id that is a path is dropped");
         let listed = client.messages(&conversations[0].id).await.unwrap();

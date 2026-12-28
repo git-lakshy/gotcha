@@ -7,11 +7,13 @@ use anyhow::anyhow;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 
-use super::prompt;
+use super::{
+    prompt,
+    server::{Key, ModelServer},
+};
 use crate::{
     config::GeminiConfig,
     error::StageError,
-    models::{Key, ModelServer},
     types::{Extraction, ExtractionInput},
 };
 

@@ -27,6 +27,8 @@ const COMPRESS_TIMEOUT: Duration = Duration::from_secs(600);
 
 /// Far more than `MAX_AUDIO_SECS` of speech comes to.
 const MAX_SPEECH_BYTES: usize = 4 * 1024 * 1024;
+/// More than the headers of an empty Ogg Opus file take.
+const OGG_HEADER_BYTES: usize = 300;
 const MAX_AUDIO_SECS: u32 = 300;
 /// Longer videos are refused by `compress_video` rather than silently cut.
 const MAX_COMPRESS_SECS: f64 = 900.0;
@@ -488,74 +490,34 @@ pub async fn extract_frames(
         .map_err(|_| StageError::Transient(anyhow!("frame extraction timed out")))?
 }
 
-/// 16 kHz mono PCM WAV of at most the first few minutes. Returns false if there is no audio.
-pub async fn extract_audio(
-    input: &Path,
-    info: &MediaInfo,
-    output_wav: &Path,
-) -> Result<bool, StageError> {
+/// The sound as Ogg Opus, at most the first few minutes: a twentieth of the size of
+/// WAV, and speech models hear no difference. `None` if there is none.
+pub async fn extract_speech(input: &Path, info: &MediaInfo) -> Result<Option<Vec<u8>>, StageError> {
     if !info.has_audio {
-        return Ok(false);
-    }
-    if input == output_wav {
-        return Err(StageError::Permanent(anyhow!(
-            "audio output would overwrite the input"
-        )));
+        return Ok(None);
     }
     let container = sniff(input).await?;
     let mut a = ffmpeg_base();
     a.extend(input_args(container, input));
     a.extend(args([
-        "-map",
-        "0:a:0",
-        "-vn",
-        "-sn",
-        "-dn",
-        "-ac",
-        "1",
-        "-ar",
-        "16000",
-        "-c:a",
-        "pcm_s16le",
+        "-map", "0:a:0", "-vn", "-sn", "-dn", "-ac", "1", "-ar", "16000",
     ]));
     a.push("-t".into());
     a.push(MAX_AUDIO_SECS.to_string().into());
     a.extend(args([
-        "-fs",
-        "10000000",
         "-map_metadata",
         "-1",
-        "-fflags",
-        "+bitexact",
+        "-c:a",
+        "libopus",
+        "-b:a",
+        "24k",
         "-f",
-        "wav",
+        "ogg",
+        "pipe:1",
     ]));
-    a.push(file_arg(output_wav));
-    if let Err(e) = run("ffmpeg", a, 4096, AUDIO_TIMEOUT).await {
-        let _ = tokio::fs::remove_file(output_wav).await;
-        return Err(e);
-    }
-    let len = tokio::fs::metadata(output_wav)
-        .await
-        .map_err(StageError::transient)?
-        .len();
-    // A bare header means the stream held no samples.
-    if len <= 44 {
-        let _ = tokio::fs::remove_file(output_wav).await;
-        return Ok(false);
-    }
-    Ok(true)
-}
-
-/// The same speech at a twentieth of the size, for sending it somewhere.
-pub async fn compress_speech(wav: &Path) -> Result<Vec<u8>, StageError> {
-    let mut a = ffmpeg_base();
-    a.extend(args(["-f", "wav", "-i"]));
-    a.push(file_arg(wav));
-    a.extend(args([
-        "-c:a", "libopus", "-b:a", "24k", "-f", "ogg", "pipe:1",
-    ]));
-    run("ffmpeg", a, MAX_SPEECH_BYTES, AUDIO_TIMEOUT).await
+    let ogg = run("ffmpeg", a, MAX_SPEECH_BYTES, AUDIO_TIMEOUT).await?;
+    // Headers alone mean that the stream held no samples.
+    Ok((ogg.len() > OGG_HEADER_BYTES).then_some(ogg))
 }
 
 pub async fn compress_video(input: &Path, output: &Path, max_bytes: u64) -> Result<(), StageError> {
@@ -747,15 +709,9 @@ mod tests {
                 .is_empty()
         );
 
-        let wav = dir.path().join("a.wav");
-        assert!(extract_audio(&path, &info, &wav).await.unwrap());
-        let bytes = std::fs::read(&wav).unwrap();
-        assert_eq!(&bytes[..4], b"RIFF");
-        assert_eq!(
-            u32::from_le_bytes(bytes[24..28].try_into().unwrap()),
-            16_000
-        );
-        assert!((100_000..150_000).contains(&bytes.len()), "{}", bytes.len());
+        let speech = extract_speech(&path, &info).await.unwrap().unwrap();
+        assert!(speech.starts_with(b"OggS"));
+        assert!((2_000..30_000).contains(&speech.len()), "{}", speech.len());
     }
 
     #[tokio::test]
@@ -798,9 +754,7 @@ mod tests {
         let path = clip(&dir, "v.mp4", &[&VIDEO, &["-pix_fmt", "yuv420p"]]);
         let info = probe(&path).await.unwrap();
         assert!(info.has_video && !info.has_audio);
-        let wav = dir.path().join("v.wav");
-        assert!(!extract_audio(&path, &info, &wav).await.unwrap());
-        assert!(!wav.exists());
+        assert_eq!(extract_speech(&path, &info).await.unwrap(), None);
     }
 
     #[tokio::test]
@@ -902,7 +856,7 @@ mod tests {
         };
         let bad = write("bad.mp4", b"\0\0\0\x18ftypisom garbage garbage");
         permanent(extract_frames(&bad, &info, 3, 1, 100).await);
-        permanent(extract_audio(&bad, &info, &dir.path().join("o.wav")).await);
+        permanent(extract_speech(&bad, &info).await);
         permanent(compress_video(&bad, &dir.path().join("o.mp4"), 1_000_000).await);
     }
 

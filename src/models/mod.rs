@@ -1,10 +1,16 @@
-pub mod claude;
-pub mod gemini;
-pub mod heuristic;
-pub mod local;
-mod prompt;
+//! The models that make sense of a reel: what they are asked, and which of them
+//! gets the next one.
 
-use std::collections::HashSet;
+mod chat;
+mod claude;
+pub mod gemini;
+mod prompt;
+pub mod routes;
+mod rules;
+mod server;
+pub mod speech;
+
+use std::{collections::HashSet, sync::Arc};
 
 use async_trait::async_trait;
 
@@ -24,14 +30,12 @@ pub trait Extractor: Send + Sync {
 pub fn build_extractor(
     provider: &LlmProvider,
     config: &Config,
-) -> anyhow::Result<std::sync::Arc<dyn Extractor>> {
+) -> anyhow::Result<Arc<dyn Extractor>> {
     Ok(match (provider, &config.workers_ai) {
-        (LlmProvider::Anthropic, _) => std::sync::Arc::new(claude::ClaudeExtractor::new(config)?),
-        (LlmProvider::Cloudflare, Some(cloud)) => {
-            std::sync::Arc::new(local::LocalExtractor::workers_ai(cloud)?)
-        }
-        (LlmProvider::Local, _) => std::sync::Arc::new(local::LocalExtractor::new(config)?),
-        (LlmProvider::Heuristic, _) => std::sync::Arc::new(heuristic::HeuristicExtractor),
+        (LlmProvider::Anthropic, _) => Arc::new(claude::ClaudeExtractor::new(config)?),
+        (LlmProvider::Cloudflare, Some(cloud)) => Arc::new(chat::ChatModel::workers_ai(cloud)?),
+        (LlmProvider::Local, _) => Arc::new(chat::ChatModel::new(config)?),
+        (LlmProvider::Heuristic, _) => Arc::new(rules::Rules),
         (LlmProvider::Cloudflare, None) | (LlmProvider::Gemini, _) => {
             anyhow::bail!("{} has no key set", provider.name())
         }

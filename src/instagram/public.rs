@@ -22,12 +22,38 @@ pub struct Opened {
 pub trait LinkOpener: Send + Sync {
     /// `link` has the form `links::instagram_link` returns.
     async fn open(&self, link: &str) -> Result<Opened, StageError>;
+    /// Where the cover of a post can be fetched just now; it moves after some days.
+    async fn cover(&self, link: &str) -> Option<String>;
 }
 
 const TIMEOUT: Duration = Duration::from_secs(60);
+/// Somebody is waiting for the reply it goes into.
+const COVER_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_OUTPUT: usize = 256 * 1024;
 
-pub struct YtDlp;
+/// Instagram as anybody sees it without an account.
+pub struct PublicPages {
+    http: reqwest::Client,
+    base: String,
+}
+
+impl PublicPages {
+    pub fn new() -> anyhow::Result<Self> {
+        Self::at("https://www.instagram.com")
+    }
+
+    fn at(base: &str) -> anyhow::Result<Self> {
+        Ok(Self {
+            // The address wanted is the one Instagram redirects to.
+            http: reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .timeout(COVER_TIMEOUT)
+                .user_agent("gotcha")
+                .build()?,
+            base: base.into(),
+        })
+    }
+}
 
 #[derive(serde::Deserialize)]
 struct Page {
@@ -95,7 +121,7 @@ fn is_gone(message: &str) -> bool {
 }
 
 #[async_trait]
-impl LinkOpener for YtDlp {
+impl LinkOpener for PublicPages {
     async fn open(&self, link: &str) -> Result<Opened, StageError> {
         match media::run("yt-dlp", args(link), MAX_OUTPUT, TIMEOUT).await {
             Ok(out) => parse(&out),
@@ -106,6 +132,18 @@ impl LinkOpener for YtDlp {
                 "could not open the link: {e}"
             ))),
         }
+    }
+
+    async fn cover(&self, link: &str) -> Option<String> {
+        // A share link has a code of its own, which has no cover.
+        let code = link.trim_end_matches('/').rsplit('/').next()?;
+        if link.contains("/share/") {
+            return None;
+        }
+        let page = format!("{}/p/{code}/media/?size=l", self.base);
+        let answer = self.http.get(page).send().await.ok()?;
+        let place = answer.headers().get(reqwest::header::LOCATION)?;
+        place.to_str().ok().map(str::to_string)
     }
 }
 
@@ -157,5 +195,30 @@ mod tests {
         let args = args("--exec=evil");
         let at = args.iter().position(|a| a == "--").unwrap();
         assert_eq!(args.len(), at + 2);
+    }
+
+    #[tokio::test]
+    async fn a_cover_is_where_instagram_points() {
+        use wiremock::{
+            Mock, MockServer, ResponseTemplate,
+            matchers::{path, query_param},
+        };
+        let server = MockServer::start().await;
+        Mock::given(path("/p/Ab_1-/media/"))
+            .and(query_param("size", "l"))
+            .respond_with(
+                ResponseTemplate::new(302).insert_header("location", "https://x.fbcdn.net/a.jpg"),
+            )
+            .mount(&server)
+            .await;
+        let pages = PublicPages::at(&server.uri()).unwrap();
+        let cover = pages.cover("https://www.instagram.com/reel/Ab_1-/").await;
+        assert_eq!(cover.as_deref(), Some("https://x.fbcdn.net/a.jpg"));
+        for none in [
+            "https://www.instagram.com/reel/gone/",
+            "https://www.instagram.com/share/reel/Ab_1-/",
+        ] {
+            assert_eq!(pages.cover(none).await, None, "{none}");
+        }
     }
 }

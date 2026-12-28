@@ -7,7 +7,7 @@ use tokio::sync::watch;
 
 use crate::{error::StageError, instagram::Inbox};
 
-use super::{App, blocking, bot, stopped};
+use super::{App, blocking, incoming, stopped};
 
 /// 15 of the 60 requests a minute that Zernio allows; replies need some too. Meta
 /// allows two a second.
@@ -47,7 +47,7 @@ pub async fn look(app: &Arc<App>, inbox: &dyn Inbox) -> Result<(), StageError> {
             }
             read_to = read_to.max(message.sent_at);
             let body = message.body.to_string();
-            let (replies, ok) = blocking(app, move |app| bot::ingest(app, body.as_bytes()))
+            let (replies, ok) = blocking(app, move |app| incoming::ingest(app, body.as_bytes()))
                 .await
                 .map_err(failed)?;
             app.spawn_delivery(replies);

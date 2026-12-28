@@ -3,6 +3,7 @@
 
 use crate::{
     db::Stats,
+    instagram::Card,
     types::{Category, Reel, ReelStatus},
 };
 
@@ -14,8 +15,6 @@ use super::{
 pub const MAX_REPLY_BYTES: usize = 990;
 /// As many as can be picked with one or two digits and read at a glance.
 pub const MAX_RESULTS: usize = 10;
-/// Up to this many, the links follow the list by themselves.
-pub const LINKED_RESULTS: usize = 3;
 const MAX_LINK_BYTES: usize = 200;
 const TITLE_BYTES: usize = 60;
 const PICK: &str = "Send a number to see it.";
@@ -139,17 +138,25 @@ pub fn entry(reel: &Reel, now: i64) -> String {
     out
 }
 
-/// A numbered list of titles. The links are left out: Instagram shows a preview of
-/// a link that is sent alone, and a list full of them cannot be read.
+/// The reel as a card, if it has a lasting link for its button.
+pub fn card(reel: &Reel, now: i64) -> Option<Card> {
+    Some(Card {
+        title: title(reel),
+        subtitle: ellipsize(&details(reel, now), 80),
+        link: link_of(reel)?,
+        picture: None,
+    })
+}
+
+/// A numbered list of titles. Cards follow it, but not on a computer, so it has to
+/// be enough by itself.
 pub fn list(header: &str, reels: &[Reel]) -> String {
     let mut out = format!("{header}\n");
     for (number, reel) in (1..).zip(reels.iter().take(MAX_RESULTS)) {
         out.push_str(&format!("\n{number}. {}", title(reel)));
     }
-    if reels.len() > LINKED_RESULTS {
-        out.push_str("\n\n");
-        out.push_str(PICK);
-    }
+    out.push_str("\n\n");
+    out.push_str(PICK);
     ellipsize(&out, MAX_REPLY_BYTES)
 }
 
@@ -337,7 +344,8 @@ mod tests {
         assert_eq!(
             list("2 saved in food, newest today", &reels),
             "2 saved in food, newest today\n\n1. Hakka noodles\n\
-             2. A showcase of 36 different animation styles for the buttons"
+             2. A showcase of 36 different animation styles for the buttons\n\n\
+             Send a number to see it."
         );
         named.places.clear();
         assert_eq!(processed(&named, false), "Hakka noodles\nFiled in food, #3");

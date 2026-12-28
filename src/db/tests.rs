@@ -1,5 +1,14 @@
-use super::*;
-use crate::{search::SearchQuery, types::ExtractedPlace};
+use std::collections::HashSet;
+
+use super::{
+    places::MAX_PLACES,
+    reels::{MAX_TAGS, MAX_TEXT, MAX_TRANSCRIPT},
+    *,
+};
+use crate::{
+    search::SearchQuery,
+    types::{Category, ExtractedPlace, Extraction, NewReel, Reel, ReelStatus},
+};
 
 fn db() -> Db {
     Db::open_in_memory().unwrap()
@@ -395,7 +404,8 @@ fn stats_counts() {
     db.save_extraction(a, "", &e).unwrap();
     db.save_extraction(b, "", &extraction(Category::Food, "s"))
         .unwrap();
-    let jobs: Vec<Job> = std::iter::from_fn(|| db.claim_job(0, 100).unwrap()).collect();
+    let jobs: Vec<Job> =
+        std::iter::from_fn(|| db.claim_job(0, 100, &HashSet::new()).unwrap()).collect();
     let job = jobs.iter().find(|j| j.reel_id == c).unwrap();
     db.fail_job(job.id, "boom", None).unwrap();
     let stats = db.stats().unwrap();
@@ -419,14 +429,26 @@ fn jobs_are_claimed_once_in_order_and_leases_expire() {
     let db = db();
     let a = add(&db, "m1");
     let b = add(&db, "m2");
-    let first = db.claim_job(1000, 60).unwrap().unwrap();
+    let first = db.claim_job(1000, 60, &HashSet::new()).unwrap().unwrap();
     assert_eq!((first.reel_id, first.attempts), (a, 1));
-    assert_eq!(db.claim_job(1000, 60).unwrap().unwrap().reel_id, b);
-    assert!(db.claim_job(1059, 60).unwrap().is_none());
-    let again = db.claim_job(1060, 60).unwrap().unwrap();
+    assert_eq!(
+        db.claim_job(1000, 60, &HashSet::new())
+            .unwrap()
+            .unwrap()
+            .reel_id,
+        b
+    );
+    assert!(db.claim_job(1059, 60, &HashSet::new()).unwrap().is_none());
+    let again = db.claim_job(1060, 60, &HashSet::new()).unwrap().unwrap();
     assert_eq!((again.id, again.attempts), (first.id, 2));
     db.release_jobs().unwrap();
-    assert_eq!(db.claim_job(1061, i64::MAX).unwrap().unwrap().attempts, 3);
+    assert_eq!(
+        db.claim_job(1061, i64::MAX, &HashSet::new())
+            .unwrap()
+            .unwrap()
+            .attempts,
+        3
+    );
     db.complete_job(first.id).unwrap();
     db.complete_job(first.id).unwrap();
     assert_eq!(count(&db, "jobs"), 1);
@@ -442,7 +464,7 @@ fn concurrent_claims_never_share_a_job() {
         .map(|_| {
             let db = db.clone();
             std::thread::spawn(move || {
-                std::iter::from_fn(|| db.claim_job(10, 1000).unwrap())
+                std::iter::from_fn(|| db.claim_job(10, 1000, &HashSet::new()).unwrap())
                     .map(|j| j.id)
                     .collect::<Vec<_>>()
             })
@@ -460,15 +482,15 @@ fn concurrent_claims_never_share_a_job() {
 fn fail_job_retries_or_gives_up() {
     let db = db();
     let id = add(&db, "m1");
-    let job = db.claim_job(100, 60).unwrap().unwrap();
+    let job = db.claim_job(100, 60, &HashSet::new()).unwrap().unwrap();
     db.fail_job(job.id, &"é".repeat(5000), Some(500)).unwrap();
-    assert!(db.claim_job(499, 60).unwrap().is_none());
+    assert!(db.claim_job(499, 60, &HashSet::new()).unwrap().is_none());
     db.release_jobs().unwrap();
     assert!(
-        db.claim_job(499, 60).unwrap().is_none(),
+        db.claim_job(499, 60, &HashSet::new()).unwrap().is_none(),
         "release keeps the backoff"
     );
-    let job = db.claim_job(500, 60).unwrap().unwrap();
+    let job = db.claim_job(500, 60, &HashSet::new()).unwrap().unwrap();
     assert_eq!(job.attempts, 2);
     assert_eq!(
         db.get_reel(id).unwrap().unwrap().status,
@@ -486,14 +508,14 @@ fn requeue_keeps_one_job_and_resets() {
     let db = db();
     let id = add(&db, "m1");
     assert!(!db.requeue(id + 1).unwrap());
-    let old = db.claim_job(0, 100).unwrap().unwrap();
+    let old = db.claim_job(0, 100, &HashSet::new()).unwrap().unwrap();
     assert!(db.requeue(id).unwrap());
     assert!(db.requeue(id).unwrap());
     assert_eq!(count(&db, "jobs"), 1);
     // The worker that held the old job cannot finish or fail the new one.
     db.complete_job(old.id).unwrap();
     db.fail_job(old.id, "late", None).unwrap();
-    let new = db.claim_job(0, 100).unwrap().unwrap();
+    let new = db.claim_job(0, 100, &HashSet::new()).unwrap().unwrap();
     assert!(new.id != old.id && new.attempts == 1);
     db.fail_job(new.id, "x", None).unwrap();
     assert!(db.requeue(id).unwrap());
@@ -512,7 +534,7 @@ fn a_reel_deleted_during_processing_stays_deleted() {
     e.places = vec![place("Shop", Some("Tokyo"))];
     db.save_extraction(id, "", &e).unwrap();
     db.requeue(id).unwrap();
-    let job = db.claim_job(0, 100).unwrap().unwrap();
+    let job = db.claim_job(0, 100, &HashSet::new()).unwrap().unwrap();
     let place_id = db.places_to_geocode(1).unwrap()[0].place_id;
 
     assert_eq!(db.delete_reel(id).unwrap().count, 1);
@@ -536,7 +558,7 @@ fn a_reel_deleted_during_processing_stays_deleted() {
 }
 
 #[test]
-fn delete_returns_files_and_purges_raw_events() {
+fn unsending_deletes_every_reel_of_that_message() {
     let db = db();
     let a = add(&db, "mid-AAA");
     let b = insert(
@@ -562,15 +584,6 @@ fn delete_returns_files_and_purges_raw_events() {
     let reel = db.get_reel(a).unwrap().unwrap();
     assert_eq!(reel.video_path.as_deref(), Some("videos/1.mp4"));
     assert_eq!(reel.thumbnail_path.as_deref(), Some("thumbs/1.jpg"));
-    db.store_raw_event(br#"{"mid":"mid-AAA","text":"secret"}"#, 1)
-        .unwrap();
-    db.store_raw_event(br#"{"mid":"mid-AAAB"}"#, 2).unwrap();
-    db.store_raw_event(&[0xff, 0x00, 0x12], 3).unwrap();
-    let slashed = add(&db, "mid/Z");
-    db.store_raw_event(br#"{"mid":"mid\/Z"}"#, 4).unwrap();
-    db.delete_reel(slashed).unwrap();
-    assert_eq!(count(&db, "raw_events"), 3);
-
     assert_eq!(db.delete_by_message("friend", "mid-AAA").unwrap().count, 0);
     let deleted = db.delete_by_message("owner", "mid-AAA").unwrap();
     assert_eq!(deleted.count, 2);
@@ -579,18 +592,11 @@ fn delete_returns_files_and_purges_raw_events() {
         ["videos/1.mp4", "thumbs/1.jpg", "thumbs/2.jpg"]
     );
     assert_eq!(ids(db.recent(10, 0).unwrap()), [other, c]);
-    assert_eq!(count(&db, "raw_events"), 2);
 }
 
 #[test]
-fn raw_events_purge_kv_and_geocode_cache() {
+fn single_values_and_geocoder_answers_are_kept() {
     let db = db();
-    for t in [10, 20, 30] {
-        db.store_raw_event(b"{}", t).unwrap();
-    }
-    db.purge_raw_events(20).unwrap();
-    assert_eq!(count(&db, "raw_events"), 2);
-
     assert_eq!(db.kv_get("k").unwrap(), None);
     db.kv_set("k", "1").unwrap();
     db.kv_set("k", "2").unwrap();
@@ -650,7 +656,7 @@ fn file_database_persists_and_is_private() {
         assert_eq!(pragma("foreign_keys"), 1);
         assert_eq!(pragma("secure_delete"), 1);
         assert_eq!(pragma("busy_timeout"), 5000);
-        assert_eq!(pragma("user_version"), 6);
+        assert_eq!(pragma("user_version"), 7);
         id
     };
     let db = Db::open(&path).unwrap();
@@ -664,10 +670,16 @@ fn file_database_persists_and_is_private() {
     }
     assert_eq!(found(&db, "vada"), [id]);
     assert_eq!(db.kv_get("k").unwrap().as_deref(), Some("v"));
-    assert_eq!(db.claim_job(0, 10).unwrap().unwrap().reel_id, id);
+    assert_eq!(
+        db.claim_job(0, 10, &HashSet::new())
+            .unwrap()
+            .unwrap()
+            .reel_id,
+        id
+    );
     // A second handle on the same file, as a CLI command would open.
     let other = Db::open(&path).unwrap();
-    assert!(other.claim_job(0, 10).unwrap().is_none());
+    assert!(other.claim_job(0, 10, &HashSet::new()).unwrap().is_none());
     add(&other, "m2");
     assert_eq!(db.stats().unwrap().total, 2);
 }
@@ -721,7 +733,10 @@ fn only_a_failed_reel_takes_a_fresh_url() {
     assert!(!db.revive_failed(id, url, true).unwrap());
     assert!(!db.revive_failed(id + 100, url, true).unwrap());
 
-    let job = db.claim_job(crate::types::now(), 60).unwrap().unwrap();
+    let job = db
+        .claim_job(crate::types::now(), 60, &HashSet::new())
+        .unwrap()
+        .unwrap();
     db.fail_job(job.id, "expired", None).unwrap();
     assert!(db.revive_failed(id, url, true).unwrap());
 
@@ -732,22 +747,6 @@ fn only_a_failed_reel_takes_a_fresh_url() {
 }
 
 #[test]
-fn stored_webhooks_are_capped_by_rows_and_bytes() {
-    let db = db();
-    let extra = 5;
-    for i in 0..MAX_RAW_ROWS + extra {
-        db.store_raw_event(b"{}", i as i64).unwrap();
-    }
-    assert_eq!(count(&db, "raw_events"), MAX_RAW_ROWS as i64);
-
-    let big = vec![b'x'; MAX_RAW_BYTES / 4];
-    for i in 0..6 {
-        db.store_raw_event(&big, i).unwrap();
-    }
-    assert_eq!(count(&db, "raw_events"), 4);
-}
-
-#[test]
 fn a_live_processes_lease_is_left_alone_and_a_dead_ones_taken() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("d/reel.db");
@@ -755,20 +754,33 @@ fn a_live_processes_lease_is_left_alone_and_a_dead_ones_taken() {
     let id = add(&server, "m1");
     // A second handle stands in for another process, as `flock` treats it.
     let other = Db::open(&path).unwrap();
-    assert!(other.claim_job(100, 4200).unwrap().is_some());
+    assert!(
+        other
+            .claim_job(100, 4200, &HashSet::new())
+            .unwrap()
+            .is_some()
+    );
 
     server.release_jobs().unwrap();
-    assert!(server.claim_job(100, 4200).unwrap().is_none());
+    assert!(
+        server
+            .claim_job(100, 4200, &HashSet::new())
+            .unwrap()
+            .is_none()
+    );
     assert!(matches!(
         server.take_reel(id, 100, 60).unwrap(),
         Taken::Busy
     ));
 
     // It ends without releasing anything, as after Ctrl-C.
-    let owner = other.owner_id().to_string();
+    let owner = other.owner.id.clone();
     drop(other);
-    assert!(!server.owner_alive(&owner));
-    let job = server.claim_job(100, 4200).unwrap().expect("taken over");
+    assert!(!server.owner.is_alive(&owner));
+    let job = server
+        .claim_job(100, 4200, &HashSet::new())
+        .unwrap()
+        .expect("taken over");
     assert_eq!((job.reel_id, job.attempts), (id, 2));
     assert!(matches!(
         server.take_reel(id + 1, 100, 60).unwrap(),
@@ -782,7 +794,7 @@ fn a_reel_added_with_its_job_held_is_not_claimable() {
     let (outcome, job) = db.insert_reel_held(&new_reel("m1"), 100, 60).unwrap();
     assert!(matches!(outcome, InsertOutcome::Inserted(_)));
     assert!(job.is_some());
-    assert!(db.claim_job(100, 60).unwrap().is_none());
+    assert!(db.claim_job(100, 60, &HashSet::new()).unwrap().is_none());
     let (again, job) = db.insert_reel_held(&new_reel("m1"), 100, 60).unwrap();
     assert!(matches!(again, InsertOutcome::Duplicate(_)) && job.is_none());
 }
@@ -803,14 +815,12 @@ fn a_version_one_database_is_upgraded_in_place() {
         .unwrap();
     }
     let db = Db::open(&path).unwrap();
-    db.store_raw_event(br#"{"mid":"old-mid"}"#, 1).unwrap();
-    let job = db.claim_job(0, 60).unwrap().unwrap();
+    let job = db.claim_job(0, 60, &HashSet::new()).unwrap().unwrap();
     assert!(
         db.complete_job(job.id).unwrap().notify,
         "it was still unannounced"
     );
     assert_eq!(db.delete_by_message("owner", "old-mid").unwrap().count, 1);
-    assert_eq!(count(&db, "raw_events"), 0);
 }
 
 #[test]

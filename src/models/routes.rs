@@ -1,22 +1,21 @@
 //! The models that look at reels, side by side. Each has an allowance of its own:
 //! when one is used up or fails, the others stand in.
 
-use std::{
-    path::Path,
-    sync::{
-        Arc,
-        atomic::{AtomicI64, Ordering},
-    },
+use std::sync::{
+    Arc,
+    atomic::{AtomicI64, Ordering},
 };
 
 use anyhow::anyhow;
 
+use super::{
+    Extractor, build_extractor,
+    gemini::Gemini,
+    speech::{Transcriber, build_transcriber},
+};
 use crate::{
     config::{Config, LlmProvider},
     error::StageError,
-    extract::{Extractor, build_extractor, gemini::Gemini},
-    media,
-    transcribe::{Transcriber, build_transcriber},
     types::{Extraction, ExtractionInput, now, truncate},
 };
 
@@ -56,14 +55,14 @@ impl Route {
     async fn watch(
         &self,
         input: ExtractionInput<'_>,
-        wav: Option<&Path>,
+        speech: Option<&[u8]>,
         heard: &mut String,
         last: bool,
     ) -> Result<Extraction, StageError> {
         match &self.senses {
             Senses::Apart { eyes, ears } => {
-                if let (Some(wav), true) = (wav, heard.is_empty()) {
-                    match ears.transcribe(wav).await {
+                if let (Some(speech), true) = (speech, heard.is_empty()) {
+                    match ears.transcribe(speech).await {
                         Ok(text) => keep(heard, &text),
                         Err(e) if e.worth_waiting(last) => return Err(e),
                         Err(_) => tracing::warn!(model = self.name, "going on without the speech"),
@@ -81,11 +80,7 @@ impl Route {
                 .await
             }
             Senses::Together(gemini) => {
-                let speech = match wav {
-                    Some(wav) => Some(media::compress_speech(wav).await?),
-                    None => None,
-                };
-                let (extraction, text) = gemini.watch(input, speech.as_deref()).await?;
+                let (extraction, text) = gemini.watch(input, speech).await?;
                 keep(heard, &text);
                 Ok(extraction)
             }
@@ -101,7 +96,7 @@ fn keep(heard: &mut String, text: &str) {
 }
 
 /// Which of two failures decides what happens to the reel: the one that leaves the
-/// most hope of a real answer. The last go cannot wait for a failure to pass, but
+/// most hope of a real answer. The last attempt cannot wait for a failure to pass, but
 /// can still wait for a new allowance.
 fn hopeful(a: StageError, b: StageError, last: bool) -> StageError {
     use StageError::{Later, Permanent, Transient};
@@ -124,7 +119,7 @@ pub async fn watch(
     routes: &[Route],
     home: usize,
     input: ExtractionInput<'_>,
-    wav: Option<&Path>,
+    speech: Option<&[u8]>,
     heard: &mut String,
     last: bool,
     redact: impl Fn(&StageError) -> String,
@@ -136,7 +131,7 @@ pub async fn watch(
         let error = if rests_until > now() {
             StageError::Later(rests_until, anyhow!("{} has no allowance left", route.name))
         } else {
-            match route.watch(input, wav, heard, last).await {
+            match route.watch(input, speech, heard, last).await {
                 Ok(extraction) => {
                     tracing::info!(model = route.name, "watched");
                     return Ok(extraction);

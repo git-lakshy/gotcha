@@ -6,7 +6,7 @@ pub enum StageError {
     Transient(anyhow::Error),
     #[error("permanent failure: {0:#}")]
     Permanent(anyhow::Error),
-    /// Nothing is wrong, but it has to wait until this time (Unix seconds).
+    /// Nothing is wrong, but it cannot be done before this time (Unix seconds).
     #[error("waiting: {1:#}")]
     Later(i64, anyhow::Error),
 }
@@ -24,7 +24,7 @@ impl StageError {
         !matches!(self, Self::Permanent(_))
     }
 
-    /// Whether to put the job back. On its `last` go only a set time is waited for.
+    /// Whether to try again later. On the `last` attempt, only for a known time.
     pub fn worth_waiting(&self, last: bool) -> bool {
         match self {
             Self::Transient(_) => !last,

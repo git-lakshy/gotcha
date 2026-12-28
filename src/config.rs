@@ -112,7 +112,6 @@ pub struct Config {
     pub llm_base_url: Option<String>,
     pub llm_model: String,
     pub llm_effort: String,
-    pub whisper_model: Option<PathBuf>,
     pub geocoder: bool,
     pub geocoder_base_url: String,
     pub keep_videos: bool,
@@ -321,7 +320,6 @@ impl Config {
             llm_api_key: get("LLM_API_KEY").map(Secret),
             llm_base_url: get("LLM_BASE_URL").map(trim_slash),
             llm_effort: get("LLM_EFFORT").unwrap_or_else(|| "low".into()),
-            whisper_model: get("WHISPER_MODEL").map(PathBuf::from),
             geocoder: flag("GEOCODER", true)?,
             geocoder_base_url: trim_slash(
                 get("GEOCODER_BASE_URL")

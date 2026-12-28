@@ -10,10 +10,10 @@ use crate::{
 };
 
 #[derive(Debug, Clone, Copy, Default)]
-pub struct HeuristicExtractor;
+pub struct Rules;
 
 #[async_trait]
-impl Extractor for HeuristicExtractor {
+impl Extractor for Rules {
     async fn extract(&self, input: ExtractionInput<'_>) -> Result<Extraction, StageError> {
         Ok(analyze(input))
     }
@@ -504,7 +504,7 @@ mod tests {
             transcript: "",
             frames: &[],
         };
-        let out = HeuristicExtractor.extract(input).await.unwrap();
+        let out = Rules.extract(input).await.unwrap();
         assert_eq!(out.category, Category::Fitness);
     }
 

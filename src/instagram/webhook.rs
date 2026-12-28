@@ -4,8 +4,6 @@
 //! a field of an unexpected shape must only lose itself, never the rest of the
 //! batch.
 
-use std::borrow::Cow;
-
 use anyhow::{Context, bail};
 use hmac::{Hmac, KeyInit, Mac};
 use serde_json::{Map, Value};
@@ -117,40 +115,6 @@ pub fn parse_events(body: &[u8]) -> anyhow::Result<Vec<InboundEvent>> {
         }
     }
     Ok(events)
-}
-
-/// The body without the messages of senders who are not `allowed`, for storing.
-/// Unchanged if there are none, or if it is not JSON.
-pub fn only_senders(body: &[u8], allowed: impl Fn(&str) -> bool) -> Cow<'_, [u8]> {
-    let Ok(mut root) = serde_json::from_slice::<Value>(body) else {
-        return Cow::Borrowed(body);
-    };
-    let keep = |item: &Value| {
-        item.get("sender")
-            .and_then(|s| s.get("id"))
-            .and_then(|id| identifier(id, MAX_ACCOUNT_ID_BYTES))
-            .is_some_and(|id| allowed(&id))
-    };
-    let mut removed = false;
-    let entries = root.get_mut("entry").and_then(Value::as_array_mut);
-    for entry in entries.into_iter().flatten() {
-        for key in ["messaging", "changes"] {
-            let Some(items) = entry.get_mut(key).and_then(Value::as_array_mut) else {
-                continue;
-            };
-            let before = items.len();
-            items.retain(|item| match key {
-                "changes" => item.get("value").is_some_and(keep),
-                _ => keep(item),
-            });
-            removed |= items.len() != before;
-        }
-    }
-    if removed {
-        Cow::Owned(root.to_string().into_bytes())
-    } else {
-        Cow::Borrowed(body)
-    }
 }
 
 fn list<'a>(value: &'a Value, key: &str) -> &'a [Value] {

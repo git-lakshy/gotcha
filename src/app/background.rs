@@ -9,13 +9,11 @@ use crate::{
     db::{Db, PendingPlace, text::place_query},
     error::StageError,
     geocode::Geocoder,
-    instagram::{InstagramClient, client::RefreshedToken},
+    instagram::{Meta, meta::RefreshedToken},
     types::now,
 };
 
 use super::{App, stopped};
-
-pub const RAW_EVENT_RETENTION_SECS: i64 = 14 * 86_400;
 
 const DAY: i64 = 86_400;
 const KV_TOKEN: &str = "ig_token";
@@ -29,7 +27,7 @@ pub trait TokenRefresher: Send + Sync {
 }
 
 #[async_trait]
-impl TokenRefresher for InstagramClient {
+impl TokenRefresher for Meta {
     async fn refresh(&self) -> Result<RefreshedToken, StageError> {
         self.refresh_token().await
     }
@@ -133,18 +131,6 @@ pub async fn token_loop(
         }
         tokio::select! {
             () = tokio::time::sleep(Duration::from_secs(3600)) => {}
-            () = stopped(&mut shutdown) => break,
-        }
-    }
-}
-
-pub async fn purge_loop(app: Arc<App>, mut shutdown: watch::Receiver<bool>) {
-    loop {
-        if let Err(e) = app.db.purge_raw_events(now() - RAW_EVENT_RETENTION_SECS) {
-            tracing::error!(error = %app.redact(e), "could not purge old webhook events");
-        }
-        tokio::select! {
-            () = tokio::time::sleep(Duration::from_secs(6 * 3600)) => {}
             () = stopped(&mut shutdown) => break,
         }
     }

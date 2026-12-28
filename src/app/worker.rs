@@ -16,16 +16,16 @@ use crate::{
     db::Job,
     download::MediaType,
     error::StageError,
-    media, routes,
+    media,
+    models::routes,
     types::{Category, ExtractedPlace, Extraction, ExtractionInput, Reel, ReelStatus, now},
 };
 
-use super::{App, bot, files, links, lock, replies, stopped, text::one_line};
+use super::{App, files, links, lock, outgoing, replies, stopped, text::one_line};
 
 pub const MAX_ATTEMPTS: u32 = 5;
-/// The longest one attempt may run: a 10 minute download, a few minutes each of
-/// ffmpeg and the model, and local transcription, which has no limit of its own.
-/// Shorter than the lease, which cannot be renewed.
+/// The longest one attempt may run: a 10 minute download, then ffmpeg and each of
+/// the models. Shorter than the lease, which cannot be renewed.
 const JOB_TIMEOUT: Duration = Duration::from_secs(60 * 60);
 pub const LEASE_SECS: i64 = 70 * 60;
 const POLL: Duration = Duration::from_secs(5);
@@ -83,7 +83,7 @@ impl Drop for Busy<'_> {
 fn claim(app: &App) -> anyhow::Result<Option<(Job, Busy<'_>)>> {
     // Held across the claim, so that no other worker can take the same reel.
     let mut busy = lock(&app.busy);
-    let Some(job) = app.db.claim_job_except(now(), LEASE_SECS, &busy)? else {
+    let Some(job) = app.db.claim_job(now(), LEASE_SECS, &busy)? else {
         return Ok(None);
     };
     busy.insert(job.reel_id);
@@ -240,7 +240,7 @@ async fn settle(
 
     // Sent last: a reply that fails must not affect the job.
     if let Some((to, text)) = notify.filter(|(to, _)| app.config.allows(to)) {
-        bot::send_text(app, &to, &text).await;
+        outgoing::send_text(app, &to, &text).await;
     }
     Ok(())
 }
@@ -329,8 +329,8 @@ struct Media {
     pictures: Vec<Vec<u8>>,
     /// One frame on its own.
     thumbnail: Option<Vec<u8>>,
-    /// The sound as WAV, in a directory that goes when this does.
-    speech: Option<(tempfile::TempDir, PathBuf)>,
+    /// Ogg Opus.
+    speech: Option<Vec<u8>>,
 }
 
 async fn take_apart(app: &App, video: &Path) -> Result<Media, StageError> {
@@ -339,17 +339,12 @@ async fn take_apart(app: &App, video: &Path) -> Result<Media, StageError> {
         media::extract_frames(video, &info, count, per_picture, FRAME_MAX_SIDE)
     };
     let sound = async {
-        // Not the system's temporary directory: speech is as private as the video.
-        let dir = files::temp_dir(&app.config.data_dir, app.db.owner_id())
-            .map_err(StageError::transient)?;
-        let wav = dir.path().join("audio.wav");
-        match media::extract_audio(video, &info, &wav).await {
-            Ok(found) => Ok(found.then_some((dir, wav))),
-            Err(e) if e.is_transient() => Err(e),
-            Err(e) => {
+        match media::extract_speech(video, &info).await {
+            Err(e) if !e.is_transient() => {
                 tracing::warn!(error = %app.redact(e), "continuing without the sound");
                 Ok(None)
             }
+            found => found,
         }
     };
     let (pictures, thumbnail, speech) = tokio::try_join!(
@@ -457,7 +452,7 @@ fn save(
     Ok(saved)
 }
 
-/// One go at a job. An error is returned to be retried, or when nothing at all
+/// One attempt at a job. An error is returned to be retried, or when nothing at all
 /// can be made of the reel. `last` turns retryable failures into fallbacks.
 async fn attempt(app: &App, job: Job, home: usize, last: bool) -> Result<Done, StageError> {
     let Some(mut reel) = app.db.get_reel(job.reel_id).map_err(db_error)? else {
@@ -576,7 +571,7 @@ async fn attempt(app: &App, job: Job, home: usize, last: bool) -> Result<Done, S
         &app.services.routes,
         home,
         input,
-        speech.as_ref().map(|(_, wav)| wav.as_path()),
+        speech.as_deref(),
         &mut heard,
         last,
         |e| app.redact(e),

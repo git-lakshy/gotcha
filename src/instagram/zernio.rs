@@ -20,7 +20,7 @@ use sha2::{Digest, Sha256};
 use crate::{
     config::{Secret, ZernioConfig},
     error::StageError,
-    instagram::{Conversation, Inbox, Listed, Messenger, delivery, is_plain, rows},
+    instagram::{Card, Conversation, Inbox, Listed, Messenger, delivery, is_plain, rows},
     types::{now, truncate},
 };
 
@@ -75,7 +75,6 @@ pub enum Delivery {
         message: String,
         sender: String,
     },
-    /// Not for this bot.
     Other,
 }
 
@@ -246,7 +245,7 @@ impl Zernio {
         path: &str,
         body: Option<&Value>,
     ) -> Result<Value, StageError> {
-        // The same for every try, so that a message which did arrive is not sent twice.
+        // The same for every attempt, so that a message which did arrive is not sent twice.
         static COUNT: AtomicU64 = AtomicU64::new(0);
         let mut hash = Sha256::new();
         hash.update(self.key.expose());
@@ -400,7 +399,7 @@ impl Inbox for Zernio {
 #[async_trait]
 impl Messenger for Zernio {
     async fn send_text(&self, recipient_id: &str, text: &str) -> Result<(), StageError> {
-        for part in crate::instagram::client::split_message(text) {
+        for part in crate::instagram::meta::split_message(text) {
             self.send(recipient_id, json!({"message": part})).await?;
         }
         Ok(())
@@ -408,6 +407,23 @@ impl Messenger for Zernio {
 
     async fn send_video(&self, recipient_id: &str, url: &str) -> Result<(), StageError> {
         let message = json!({"attachmentUrl": url, "attachmentType": "video"});
+        self.send(recipient_id, message).await
+    }
+
+    async fn send_cards(&self, recipient_id: &str, cards: &[Card]) -> Result<(), StageError> {
+        let element = |card: &Card| {
+            let mut element = json!({
+                "title": card.title,
+                "subtitle": card.subtitle,
+                "buttons": [{"type": "url", "title": "Watch", "url": card.link}],
+            });
+            if let Some(picture) = &card.picture {
+                element["imageUrl"] = json!(picture);
+            }
+            element
+        };
+        let elements: Vec<Value> = cards.iter().map(element).collect();
+        let message = json!({"template": {"type": "generic", "elements": elements}});
         self.send(recipient_id, message).await
     }
 }
@@ -559,6 +575,30 @@ mod tests {
             body,
             json!({"conversationId": "777", "accountId": "acc", "message": "Saved #1."})
         );
+    }
+
+    #[tokio::test]
+    async fn cards_carry_a_button_and_a_picture_if_there_is_one() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/messages"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"messageId": "m"})))
+            .mount(&server)
+            .await;
+        let card = |picture: Option<&str>| Card {
+            title: "Hakka noodles".into(),
+            subtitle: "food, saved today".into(),
+            link: "https://www.instagram.com/reel/a/".into(),
+            picture: picture.map(Into::into),
+        };
+        let cards = [card(Some("https://x.fbcdn.net/a.jpg")), card(None)];
+        client(&server).send_cards("777", &cards).await.unwrap();
+        let sent = server.received_requests().await.unwrap().remove(0);
+        let body: Value = serde_json::from_slice(&sent.body).unwrap();
+        let elements = &body["template"]["elements"];
+        assert_eq!(elements[0]["imageUrl"], "https://x.fbcdn.net/a.jpg");
+        assert_eq!(elements[1].get("imageUrl"), None);
+        assert_eq!(elements[1]["buttons"][0]["url"], cards[1].link.as_str());
     }
 
     #[tokio::test]
