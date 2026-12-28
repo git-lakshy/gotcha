@@ -23,7 +23,9 @@ pub trait Extractor: Send + Sync {
 pub fn build_extractor(config: &Config) -> anyhow::Result<std::sync::Arc<dyn Extractor>> {
     Ok(match config.llm_provider {
         LlmProvider::Anthropic => std::sync::Arc::new(claude::ClaudeExtractor::new(config)?),
-        LlmProvider::Local => std::sync::Arc::new(local::LocalExtractor::new(config)?),
+        LlmProvider::Cloudflare | LlmProvider::Local => {
+            std::sync::Arc::new(local::LocalExtractor::new(config)?)
+        }
         LlmProvider::Heuristic => std::sync::Arc::new(heuristic::HeuristicExtractor),
     })
 }
@@ -87,7 +89,8 @@ pub fn sanitize(extraction: Extraction) -> Extraction {
             if !name.chars().any(char::is_alphanumeric) {
                 return None;
             }
-            let city = clean_region(p.city);
+            // "Gokarna, Gokarna" says nothing more than "Gokarna".
+            let city = clean_region(p.city).filter(|c| !c.eq_ignore_ascii_case(&name));
             let country = clean_region(p.country);
             let key = (
                 name.to_lowercase(),

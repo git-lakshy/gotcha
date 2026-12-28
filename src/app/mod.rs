@@ -132,6 +132,8 @@ impl App {
         for secret in instagram
             .chain(c.api_token.iter())
             .chain(c.anthropic_api_key.iter())
+            .chain(c.llm_api_key.iter())
+            .chain(c.workers_ai.iter().map(|w| &w.token))
         {
             let secret = secret.expose();
             if secret.len() >= 8 {

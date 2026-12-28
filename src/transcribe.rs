@@ -1,8 +1,16 @@
-use std::path::Path;
+use std::{path::Path, sync::Arc, time::Duration};
 
+use anyhow::anyhow;
 use async_trait::async_trait;
+use base64::{Engine, engine::general_purpose::STANDARD};
+use serde_json::{Value, json};
 
-use crate::error::StageError;
+use crate::{
+    config::{Config, WorkersAi},
+    error::StageError,
+    media,
+    models::ModelServer,
+};
 
 #[async_trait]
 pub trait Transcriber: Send + Sync {
@@ -19,15 +27,51 @@ impl Transcriber for NoTranscriber {
     }
 }
 
-pub fn build_transcriber(model: Option<&Path>) -> anyhow::Result<std::sync::Arc<dyn Transcriber>> {
-    match model {
-        None => Ok(std::sync::Arc::new(NoTranscriber)),
-        Some(path) => load(path),
+pub fn build_transcriber(config: &Config) -> anyhow::Result<Arc<dyn Transcriber>> {
+    Ok(match (&config.whisper_model, &config.workers_ai) {
+        (Some(path), _) => load(path)?,
+        (None, Some(cloud)) => Arc::new(CloudWhisper::new(cloud)?),
+        (None, None) => Arc::new(NoTranscriber),
+    })
+}
+
+/// Whisper on Cloudflare Workers AI.
+pub struct CloudWhisper(ModelServer);
+
+impl CloudWhisper {
+    pub fn new(cloud: &WorkersAi) -> anyhow::Result<Self> {
+        Ok(Self(ModelServer::new(
+            &cloud.base_url,
+            Some(cloud.token.clone()),
+            Duration::from_secs(3 * 60),
+        )?))
+    }
+}
+
+#[async_trait]
+impl Transcriber for CloudWhisper {
+    async fn transcribe(&self, wav: &Path) -> Result<String, StageError> {
+        let speech = media::compress_speech(wav).await?;
+        let body = json!({
+            "audio": STANDARD.encode(speech),
+            // Without these, Whisper makes up words for music and repeats itself.
+            "vad_filter": true,
+            "condition_on_previous_text": false,
+        });
+        let reply = self
+            .0
+            .post("/run/@cf/openai/whisper-large-v3-turbo", &body)
+            .await?;
+        reply
+            .pointer("/result/text")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .ok_or_else(|| StageError::Transient(anyhow!("the speech model sent no answer")))
     }
 }
 
 #[cfg(not(feature = "whisper"))]
-fn load(_path: &Path) -> anyhow::Result<std::sync::Arc<dyn Transcriber>> {
+fn load(_path: &Path) -> anyhow::Result<Arc<dyn Transcriber>> {
     anyhow::bail!(
         "WHISPER_MODEL is set but this build has no speech to text; \
          build with `--features whisper` or unset WHISPER_MODEL"
@@ -35,8 +79,8 @@ fn load(_path: &Path) -> anyhow::Result<std::sync::Arc<dyn Transcriber>> {
 }
 
 #[cfg(feature = "whisper")]
-fn load(path: &Path) -> anyhow::Result<std::sync::Arc<dyn Transcriber>> {
-    Ok(std::sync::Arc::new(whisper::Whisper::load(path)?))
+fn load(path: &Path) -> anyhow::Result<Arc<dyn Transcriber>> {
+    Ok(Arc::new(whisper::Whisper::load(path)?))
 }
 
 #[cfg(any(feature = "whisper", test))]
@@ -254,14 +298,14 @@ mod tests {
 
     #[tokio::test]
     async fn no_model_means_no_transcript() {
-        let t = build_transcriber(None).unwrap();
+        let t = build_transcriber(&config(&[])).unwrap();
         assert_eq!(t.transcribe(Path::new("/nonexistent")).await.unwrap(), "");
     }
 
     #[cfg(not(feature = "whisper"))]
     #[test]
     fn a_model_without_the_feature_is_an_error() {
-        let err = build_transcriber(Some(Path::new("model.bin")))
+        let err = build_transcriber(&config(&[("WHISPER_MODEL", "model.bin")]))
             .err()
             .unwrap();
         assert!(err.to_string().contains("--features whisper"), "{err}");
@@ -270,13 +314,56 @@ mod tests {
     #[cfg(feature = "whisper")]
     #[test]
     fn unusable_models_are_errors() {
-        let err = build_transcriber(Some(Path::new("/nonexistent/model.bin")))
+        let err = build_transcriber(&config(&[("WHISPER_MODEL", "/nonexistent/model.bin")]))
             .err()
             .unwrap();
         assert!(err.to_string().contains("does not exist"), "{err}");
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("junk.bin");
         std::fs::write(&path, b"not a model").unwrap();
-        assert!(build_transcriber(Some(&path)).is_err());
+        assert!(build_transcriber(&config(&[("WHISPER_MODEL", path.to_str().unwrap())])).is_err());
+    }
+
+    fn config(pairs: &[(&str, &str)]) -> Config {
+        Config::from_lookup(|k| pairs.iter().find(|p| p.0 == k).map(|p| p.1.to_string())).unwrap()
+    }
+
+    #[tokio::test]
+    async fn speech_goes_to_workers_ai_small() {
+        use wiremock::{
+            Mock, MockServer, ResponseTemplate,
+            matchers::{header, method, path},
+        };
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/run/@cf/openai/whisper-large-v3-turbo"))
+            .and(header("authorization", "Bearer t0ken"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(
+                json!({"success": true, "result": {"text": "chowmein in indiranagar"}}),
+            ))
+            .mount(&server)
+            .await;
+        let t = build_transcriber(&config(&[
+            ("WORKERS_AI_ACCOUNT", "0123456789abcdef0123456789abcdef"),
+            ("WORKERS_AI_TOKEN", "t0ken"),
+            ("WORKERS_AI_BASE_URL", &server.uri()),
+        ]))
+        .unwrap();
+
+        // Four seconds of silence: 128 KB as WAV.
+        let wav = wav_file(16_000, 1, &[0; 16_000 * 2 * 4], b"");
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("a.wav");
+        std::fs::write(&file, wav).unwrap();
+
+        assert_eq!(
+            t.transcribe(&file).await.unwrap(),
+            "chowmein in indiranagar"
+        );
+        let sent = server.received_requests().await.unwrap().remove(0);
+        assert!(sent.body.len() < 30_000, "{} bytes", sent.body.len());
+        let sent: Value = serde_json::from_slice(&sent.body).unwrap();
+        let audio = STANDARD.decode(sent["audio"].as_str().unwrap()).unwrap();
+        assert!(audio.starts_with(b"OggS"));
     }
 }

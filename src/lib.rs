@@ -8,6 +8,7 @@ pub mod extract;
 pub mod geocode;
 pub mod instagram;
 pub mod media;
+pub mod models;
 pub mod open;
 pub mod search;
 pub mod transcribe;

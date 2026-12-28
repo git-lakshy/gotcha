@@ -2366,3 +2366,49 @@ async fn people_take_turns() {
     }
     assert_eq!(order, [1, 4, 2, 3]);
 }
+
+/// Has no allowance left, then a new one.
+struct UsedUp(Mutex<u32>);
+
+#[async_trait]
+impl Extractor for UsedUp {
+    async fn extract(&self, _input: ExtractionInput<'_>) -> Result<Extraction, StageError> {
+        let mut left = self.0.lock().unwrap();
+        if *left == 0 {
+            return Ok(Extraction {
+                category: Category::Food,
+                summary: "seen the next day".into(),
+                tags: vec![],
+                keywords: vec![],
+                places: vec![],
+            });
+        }
+        *left -= 1;
+        // A minute ago, so that the test need not wait for tomorrow.
+        Err(StageError::Later(
+            now() - 60,
+            std::io::Error::other("used up").into(),
+        ))
+    }
+}
+
+#[tokio::test]
+async fn a_used_up_allowance_puts_reels_off_instead_of_guessing() {
+    let h = harness_with(|_| {}, |_| Arc::new(UsedUp(Mutex::new(8))));
+    h.deliver(OWNER, reel("m1", "1", "best chowmein")).await;
+    // More often than a failing job may be tried.
+    for i in 0..8 {
+        assert!(worker::run_one(&h.app).await.unwrap());
+        let said = h.messenger.take();
+        if i == 0 {
+            assert!(said[0].contains("within a day"), "{said:?}");
+        } else {
+            assert!(said.is_empty(), "told once: {said:?}");
+        }
+        assert_eq!(h.get(1).status, ReelStatus::Pending);
+    }
+    let said = h.work().await;
+    assert!(said[0].starts_with("Filed #1 "), "{said:?}");
+    assert_eq!(h.get(1).summary, "seen the next day");
+    assert_eq!(h.fetcher.urls.lock().unwrap().len(), 1, "downloaded once");
+}

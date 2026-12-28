@@ -206,6 +206,12 @@ pub fn processed(reel: &Reel, caption_only: bool) -> String {
     ellipsize(&out, MAX_REPLY_BYTES)
 }
 
+pub fn put_off(id: i64) -> String {
+    format!(
+        "Saved #{id}. I've watched all the videos I can for today, so I'll file it within a day."
+    )
+}
+
 pub fn gave_up(id: i64) -> String {
     format!(
         "Missed this one: I couldn't open #{id}, and no words came with it. Send it again with a few words about it."

@@ -36,7 +36,8 @@ const SHUTDOWN_GRACE: Duration = Duration::from_secs(20);
 /// seen. At this size the words on them stay legible.
 const SECS_PER_FRAME: f64 = 1.5;
 const MIN_FRAMES: f64 = 8.0;
-const MAX_FRAMES: f64 = 20.0;
+const MAX_FRAMES: f64 = 40.0;
+const FRAMES_PER_PICTURE: usize = 2;
 const FRAME_MAX_SIDE: u32 = 640;
 const MAX_TRANSCRIPT_BYTES: usize = 20_000;
 
@@ -154,6 +155,12 @@ async fn settle(
             finished = closed.existed;
             if let (true, Done::Filed { caption_only }) = (closed.notify, done) {
                 filed = Some(caption_only);
+            }
+        }
+        Err(StageError::Later(at, e)) => {
+            tracing::warn!(reel = job.reel_id, error = %app.redact(e), "put off");
+            if app.db.put_off_job(job.id, at)? {
+                notify = before.map(|r| (r.sender_id.clone(), replies::put_off(r.id)));
             }
         }
         Err(e) => {
@@ -314,41 +321,45 @@ fn frame_count(duration_secs: f64) -> u32 {
         .clamp(MIN_FRAMES, MAX_FRAMES) as u32
 }
 
-/// Frames and transcript. Losing the transcript is not an error on the last try.
-async fn analyse(
-    app: &App,
-    video: &Path,
-    last: bool,
-) -> Result<(Vec<Vec<u8>>, String), StageError> {
-    let info = media::probe(video).await?;
-    let frames = if info.has_video {
-        media::extract_frames(
-            video,
-            &info,
-            frame_count(info.duration_secs),
-            FRAME_MAX_SIDE,
-        )
-        .await?
-    } else {
-        Vec::new()
-    };
-    let transcript = if info.has_audio {
-        match transcribe(app, video, &info).await {
-            Ok(text) => text,
-            Err(e) if e.is_transient() && !last => return Err(e),
-            Err(e) => {
-                tracing::warn!(error = %app.redact(e), "continuing without a transcript");
-                String::new()
-            }
-        }
-    } else {
-        String::new()
-    };
-    Ok((frames, transcript))
+struct Seen {
+    pictures: Vec<Vec<u8>>,
+    /// One frame on its own.
+    thumbnail: Option<Vec<u8>>,
+    transcript: String,
 }
 
-async fn write_thumbnail(app: &App, id: i64, frames: &[Vec<u8>]) -> Option<String> {
-    let frame = frames.get(frames.len() / 2)?;
+/// Losing the transcript is not an error on the last try.
+async fn analyse(app: &App, video: &Path, last: bool) -> Result<Seen, StageError> {
+    let info = media::probe(video).await?;
+    let frames = |count, per_picture| {
+        media::extract_frames(video, &info, count, per_picture, FRAME_MAX_SIDE)
+    };
+    let hear = async {
+        if !info.has_audio {
+            return Ok(String::new());
+        }
+        match transcribe(app, video, &info).await {
+            Err(e) if e.worth_waiting(last) => Err(e),
+            Err(e) => {
+                tracing::warn!(error = %app.redact(e), "continuing without a transcript");
+                Ok(String::new())
+            }
+            text => text,
+        }
+    };
+    let (pictures, thumbnail, transcript) = tokio::try_join!(
+        frames(frame_count(info.duration_secs), FRAMES_PER_PICTURE),
+        frames(1, 1),
+        hear
+    )?;
+    Ok(Seen {
+        pictures,
+        thumbnail: thumbnail.into_iter().next(),
+        transcript,
+    })
+}
+
+async fn write_thumbnail(app: &App, id: i64, frame: &[u8]) -> Option<String> {
     let rel = files::thumb_rel(id);
     match tokio::fs::write(app.config.data_dir.join(&rel), frame).await {
         Ok(()) => Some(rel),
@@ -459,7 +470,7 @@ async fn attempt(app: &App, job: Job, last: bool) -> Result<Done, StageError> {
     {
         match open_link(app, &mut reel, &link).await {
             Ok(found) => media = found,
-            Err(e) if e.is_transient() && !last => return Err(e),
+            Err(e) if e.worth_waiting(last) => return Err(e),
             Err(e) => problem = Some(e),
         }
     }
@@ -468,7 +479,7 @@ async fn attempt(app: &App, job: Job, last: bool) -> Result<Done, StageError> {
             match download(app, &reel, url).await {
                 Ok(Some(rel)) => video = Some(rel),
                 Ok(None) => return Ok(Done::Gone),
-                Err(e) if e.is_transient() && !last => return Err(e),
+                Err(e) if e.worth_waiting(last) => return Err(e),
                 Err(e) => problem = Some(e),
             }
         } else {
@@ -492,9 +503,11 @@ async fn attempt(app: &App, job: Job, last: bool) -> Result<Done, StageError> {
     let mut thumbnail = None;
     if let Some(rel) = &video {
         match analyse(app, &data.join(rel), last).await {
-            Ok(result) => {
-                (frames, transcript) = result;
-                thumbnail = write_thumbnail(app, reel.id, &frames).await;
+            Ok(seen) => {
+                (frames, transcript) = (seen.pictures, seen.transcript);
+                if let Some(frame) = &seen.thumbnail {
+                    thumbnail = write_thumbnail(app, reel.id, frame).await;
+                }
                 if thumbnail.is_some()
                     && !app
                         .db
@@ -504,7 +517,7 @@ async fn attempt(app: &App, job: Job, last: bool) -> Result<Done, StageError> {
                     return Ok(Done::Gone);
                 }
             }
-            Err(e) if e.is_transient() && !last => return Err(e),
+            Err(e) if e.worth_waiting(last) => return Err(e),
             Err(e) => problem = Some(e),
         }
     }
@@ -568,7 +581,7 @@ async fn attempt(app: &App, job: Job, last: bool) -> Result<Done, StageError> {
     };
     let error = match app.services.extractor.extract(input).await {
         Ok(extraction) => return file(extraction, caption_only),
-        Err(e) if e.is_transient() && !last => return Err(e),
+        Err(e) if e.worth_waiting(last) => return Err(e),
         Err(e) => e,
     };
     // Reprocessing: what is there already is better than what rules would give.
@@ -603,7 +616,7 @@ mod tests {
     #[test]
     fn longer_reels_get_more_frames() {
         let counts = [0.0, 7.0, 21.0, 28.0, 104.0, f64::INFINITY].map(frame_count);
-        assert_eq!(counts, [8, 8, 14, 19, 20, 20]);
+        assert_eq!(counts, [8, 8, 14, 19, 40, 40]);
     }
 
     #[test]

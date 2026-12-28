@@ -25,6 +25,8 @@ const FRAMES_TIMEOUT: Duration = Duration::from_secs(150);
 const AUDIO_TIMEOUT: Duration = Duration::from_secs(120);
 const COMPRESS_TIMEOUT: Duration = Duration::from_secs(600);
 
+/// Far more than `MAX_AUDIO_SECS` of speech comes to.
+const MAX_SPEECH_BYTES: usize = 4 * 1024 * 1024;
 const MAX_AUDIO_SECS: u32 = 300;
 /// Longer videos are refused by `compress_video` rather than silently cut.
 const MAX_COMPRESS_SECS: f64 = 900.0;
@@ -343,36 +345,45 @@ pub async fn probe(input: &Path) -> Result<MediaInfo, StageError> {
     })
 }
 
-async fn grab_frame(
+/// One picture of the frames at these times, side by side; without a time, the first.
+async fn grab_frames(
     container: Container,
     input: &Path,
-    at: Option<f64>,
+    times: &[f64],
     max_side: u32,
 ) -> Result<Vec<u8>, StageError> {
+    let scale = format!(
+        "scale=w='min(iw,{max_side})':h='min(ih,{max_side})':\
+         force_original_aspect_ratio=decrease:out_range=full,format=yuvj420p"
+    );
     let mut a = ffmpeg_base();
-    if let Some(at) = at {
+    if times.is_empty() {
+        a.extend(input_args(container, input));
+    }
+    for at in times {
         a.push("-ss".into());
         a.push(format!("{at:.3}").into());
+        a.extend(input_args(container, input));
     }
-    a.extend(input_args(container, input));
+    let count = times.len().max(1);
+    let mut filter = String::new();
+    for i in 0..count {
+        filter += &format!("[{i}:V:0]{scale}[f{i}];");
+    }
+    for i in 0..count {
+        filter += &format!("[f{i}]");
+    }
+    filter += &match count {
+        1 => "null[out]".to_string(),
+        n => format!("hstack=inputs={n}[out]"),
+    };
+    a.push("-filter_complex".into());
+    a.push(filter.into());
     a.extend(args([
         "-map",
-        "0:V:0",
-        "-an",
-        "-sn",
-        "-dn",
+        "[out]",
         "-frames:v",
         "1",
-        "-vf",
-    ]));
-    a.push(
-        format!(
-            "scale=w='min(iw,{max_side})':h='min(ih,{max_side})':\
-             force_original_aspect_ratio=decrease:out_range=full,format=yuvj420p"
-        )
-        .into(),
-    );
-    a.extend(args([
         "-c:v",
         "mjpeg",
         "-q:v",
@@ -386,10 +397,35 @@ async fn grab_frame(
     run("ffmpeg", a, MAX_FRAME_BYTES, FRAME_TIMEOUT).await
 }
 
+/// As `grab_frames`. A time past the end of the video would take its neighbours
+/// with it, so then the first is taken alone.
+async fn grab_some(
+    container: Container,
+    input: &Path,
+    times: Vec<f64>,
+    max_side: u32,
+) -> Result<Vec<u8>, StageError> {
+    match (
+        grab_frames(container, input, &times, max_side).await,
+        times.as_slice(),
+    ) {
+        (Ok(jpeg), [first, _, ..]) if jpeg.is_empty() => {
+            grab_frames(container, input, &[*first], max_side).await
+        }
+        (Err(StageError::Permanent(_)), [first, _, ..]) => {
+            grab_frames(container, input, &[*first], max_side).await
+        }
+        (result, _) => result,
+    }
+}
+
+/// `count` frames spread over the video, `per_picture` of them side by side in
+/// each JPEG: models charge by the picture, and a reel is narrow.
 pub async fn extract_frames(
     input: &Path,
     info: &MediaInfo,
     count: u32,
+    per_picture: usize,
     max_side: u32,
 ) -> Result<Vec<Vec<u8>>, StageError> {
     if count == 0 || !info.has_video {
@@ -405,12 +441,15 @@ pub async fn extract_frames(
             let known = info.duration_secs.is_finite() && info.duration_secs > 0.0;
             let span = info.duration_secs.min(MAX_SPREAD_SECS);
             // Middle of each slice; one per second when the length is unknown.
-            let grabs: Vec<_> = (0..count)
+            let times: Vec<f64> = (0..count)
                 .map(|i| match known {
                     true => span * (f64::from(i) + 0.5) / f64::from(count),
                     false => f64::from(i),
                 })
-                .map(|at| grab_frame(container, input, Some(at), max_side))
+                .collect();
+            let grabs: Vec<_> = times
+                .chunks(if known { per_picture.max(1) } else { 1 })
+                .map(|times| grab_some(container, input, times.to_vec(), max_side))
                 .collect();
             let mut grabs = stream::iter(grabs).buffered(FRAMES_AT_ONCE);
             while let Some(grabbed) = grabs.next().await {
@@ -432,7 +471,7 @@ pub async fn extract_frames(
         }
         // Images, and videos where no seek position produced a picture.
         if frames.is_empty() {
-            match grab_frame(container, input, None, max_side).await {
+            match grab_frames(container, input, &[], max_side).await {
                 Ok(jpeg) if !jpeg.is_empty() => frames.push(jpeg),
                 Ok(_) => {}
                 Err(e) => return Err(e),
@@ -506,6 +545,17 @@ pub async fn extract_audio(
         return Ok(false);
     }
     Ok(true)
+}
+
+/// The same speech at a twentieth of the size, for sending it somewhere.
+pub async fn compress_speech(wav: &Path) -> Result<Vec<u8>, StageError> {
+    let mut a = ffmpeg_base();
+    a.extend(args(["-f", "wav", "-i"]));
+    a.push(file_arg(wav));
+    a.extend(args([
+        "-c:a", "libopus", "-b:a", "24k", "-f", "ogg", "pipe:1",
+    ]));
+    run("ffmpeg", a, MAX_SPEECH_BYTES, AUDIO_TIMEOUT).await
 }
 
 pub async fn compress_video(input: &Path, output: &Path, max_bytes: u64) -> Result<(), StageError> {
@@ -682,16 +732,16 @@ mod tests {
         assert!(info.has_video && info.has_audio);
         assert!((3.5..4.5).contains(&info.duration_secs), "{info:?}");
 
-        let frames = extract_frames(&path, &info, 6, 320).await.unwrap();
+        let frames = extract_frames(&path, &info, 6, 1, 320).await.unwrap();
         assert_eq!(frames.len(), 6);
         assert!(frames.windows(2).all(|w| w[0] != w[1]));
         assert!(frames.iter().all(|f| dims(f) == (320, 180)));
 
         // Never upscaled.
-        let frames = extract_frames(&path, &info, 1, 4000).await.unwrap();
+        let frames = extract_frames(&path, &info, 1, 1, 4000).await.unwrap();
         assert_eq!(dims(&frames[0]), (640, 360));
         assert!(
-            extract_frames(&path, &info, 0, 320)
+            extract_frames(&path, &info, 0, 1, 320)
                 .await
                 .unwrap()
                 .is_empty()
@@ -709,6 +759,25 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn frames_sit_side_by_side() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = av_clip(&dir, "a.mp4");
+        let info = probe(&path).await.unwrap();
+        let single = extract_frames(&path, &info, 1, 1, 320).await.unwrap();
+        let (w, h) = dims(&single[0]);
+        let pairs = extract_frames(&path, &info, 5, 2, 320).await.unwrap();
+        let sizes: Vec<_> = pairs.iter().map(|p| dims(p)).collect();
+        assert_eq!(sizes, [(w * 2, h), (w * 2, h), (w, h)]);
+        // A header that claims far more than there is.
+        let info = MediaInfo {
+            duration_secs: info.duration_secs * 3.0,
+            ..info
+        };
+        let some = extract_frames(&path, &info, 6, 2, 320).await.unwrap();
+        assert!(!some.is_empty());
+    }
+
+    #[tokio::test]
     async fn other_containers() {
         let dir = TempDir::new().unwrap();
         for name in ["a.webm", "a.mkv", "a.avi"] {
@@ -716,7 +785,7 @@ mod tests {
             let info = probe(&path).await.unwrap();
             assert!(info.has_video && info.has_audio, "{name}");
             assert_eq!(
-                extract_frames(&path, &info, 3, 200).await.unwrap().len(),
+                extract_frames(&path, &info, 3, 1, 200).await.unwrap().len(),
                 3,
                 "{name}"
             );
@@ -741,7 +810,7 @@ mod tests {
         let info = probe(&path).await.unwrap();
         assert!(!info.has_video && info.has_audio);
         assert!(
-            extract_frames(&path, &info, 5, 320)
+            extract_frames(&path, &info, 5, 1, 320)
                 .await
                 .unwrap()
                 .is_empty()
@@ -770,7 +839,7 @@ mod tests {
             let info = probe(&path).await.unwrap();
             assert!(info.has_video && !info.has_audio, "{name}");
             assert_eq!(info.duration_secs, 0.0);
-            let frames = extract_frames(&path, &info, 8, 320).await.unwrap();
+            let frames = extract_frames(&path, &info, 8, 1, 320).await.unwrap();
             assert_eq!(frames.len(), 1, "{name}");
             assert_eq!(dims(&frames[0]), (320, 180));
         }
@@ -790,7 +859,7 @@ mod tests {
         std::fs::write(&path, out.stdout).unwrap();
         let info = probe(&path).await.unwrap();
         assert_eq!(info.duration_secs, 0.0);
-        let frames = extract_frames(&path, &info, 10, 160).await.unwrap();
+        let frames = extract_frames(&path, &info, 10, 1, 160).await.unwrap();
         assert!((3..=5).contains(&frames.len()), "{}", frames.len());
     }
 
@@ -804,7 +873,7 @@ mod tests {
             has_audio: true,
         };
         assert!(
-            !extract_frames(&path, &info, 4, 160)
+            !extract_frames(&path, &info, 4, 1, 160)
                 .await
                 .unwrap()
                 .is_empty()
@@ -832,7 +901,7 @@ mod tests {
             has_audio: true,
         };
         let bad = write("bad.mp4", b"\0\0\0\x18ftypisom garbage garbage");
-        permanent(extract_frames(&bad, &info, 3, 100).await);
+        permanent(extract_frames(&bad, &info, 3, 1, 100).await);
         permanent(extract_audio(&bad, &info, &dir.path().join("o.wav")).await);
         permanent(compress_video(&bad, &dir.path().join("o.mp4"), 1_000_000).await);
     }
@@ -873,7 +942,10 @@ mod tests {
         let odd = dir.path().join("-i concat:x.mp4");
         std::fs::rename(path, &odd).unwrap();
         let info = probe(&odd).await.unwrap();
-        assert_eq!(extract_frames(&odd, &info, 2, 100).await.unwrap().len(), 2);
+        assert_eq!(
+            extract_frames(&odd, &info, 2, 1, 100).await.unwrap().len(),
+            2
+        );
     }
 
     #[tokio::test]

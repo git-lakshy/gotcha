@@ -24,6 +24,8 @@ impl std::fmt::Debug for Secret {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LlmProvider {
     Anthropic,
+    /// Cloudflare Workers AI, free up to a daily allowance.
+    Cloudflare,
     /// A vision model on this machine or its container network.
     Local,
     Heuristic,
@@ -37,6 +39,13 @@ pub struct InstagramConfig {
     /// Own account id; webhook events for any other recipient are ignored.
     pub account_id: Option<String>,
     pub api_base: String,
+}
+
+/// Cloudflare Workers AI: a model that sees and one that hears.
+#[derive(Debug, Clone)]
+pub struct WorkersAi {
+    pub base_url: String,
+    pub token: Secret,
 }
 
 #[derive(Debug, Clone)]
@@ -55,6 +64,9 @@ pub struct Config {
     pub open_links: bool,
     pub llm_provider: LlmProvider,
     pub anthropic_api_key: Option<Secret>,
+    pub workers_ai: Option<WorkersAi>,
+    /// For `Local`, when the server asks for a key.
+    pub llm_api_key: Option<Secret>,
     pub llm_base_url: Option<String>,
     pub llm_model: String,
     pub llm_effort: String,
@@ -98,19 +110,42 @@ impl Config {
         }
 
         let anthropic_api_key = get("ANTHROPIC_API_KEY").map(Secret);
+        let workers_ai = match (get("WORKERS_AI_ACCOUNT"), get("WORKERS_AI_TOKEN")) {
+            (None, None) => None,
+            (Some(account), Some(token)) => {
+                if account.len() != 32 || !account.bytes().all(|b| b.is_ascii_hexdigit()) {
+                    bail!("WORKERS_AI_ACCOUNT must be the 32 character account id");
+                }
+                let base_url = get("WORKERS_AI_BASE_URL")
+                    .map(trim_slash)
+                    .unwrap_or_else(|| {
+                        format!("https://api.cloudflare.com/client/v4/accounts/{account}/ai")
+                    });
+                Some(WorkersAi {
+                    base_url,
+                    token: Secret(token),
+                })
+            }
+            _ => bail!("set both WORKERS_AI_ACCOUNT and WORKERS_AI_TOKEN, or neither"),
+        };
         let llm_provider = match get("LLM_PROVIDER")
             .map(|v| v.to_ascii_lowercase())
             .as_deref()
         {
             Some("anthropic") => LlmProvider::Anthropic,
+            Some("cloudflare") => LlmProvider::Cloudflare,
             Some("local") => LlmProvider::Local,
             Some("heuristic") => LlmProvider::Heuristic,
             None if anthropic_api_key.is_some() => LlmProvider::Anthropic,
+            None if workers_ai.is_some() => LlmProvider::Cloudflare,
             None => LlmProvider::Heuristic,
-            Some(_) => bail!("LLM_PROVIDER must be anthropic, local or heuristic"),
+            Some(_) => bail!("LLM_PROVIDER must be cloudflare, anthropic, local or heuristic"),
         };
         if llm_provider == LlmProvider::Anthropic && anthropic_api_key.is_none() {
             bail!("LLM_PROVIDER=anthropic needs ANTHROPIC_API_KEY");
+        }
+        if llm_provider == LlmProvider::Cloudflare && workers_ai.is_none() {
+            bail!("LLM_PROVIDER=cloudflare needs WORKERS_AI_ACCOUNT and WORKERS_AI_TOKEN");
         }
         if llm_provider == LlmProvider::Local && get("LLM_BASE_URL").is_none() {
             bail!("LLM_PROVIDER=local needs LLM_BASE_URL");
@@ -185,10 +220,18 @@ impl Config {
                 Some(v) => v.parse().context("DAILY_LIMIT must be a number")?,
             },
             open_links: flag("OPEN_LINKS", true)?,
+            llm_model: get("LLM_MODEL").unwrap_or_else(|| {
+                match llm_provider {
+                    LlmProvider::Cloudflare => "@cf/google/gemma-4-26b-a4b-it",
+                    _ => "claude-haiku-5-5",
+                }
+                .into()
+            }),
             llm_provider,
             anthropic_api_key,
+            workers_ai,
+            llm_api_key: get("LLM_API_KEY").map(Secret),
             llm_base_url: get("LLM_BASE_URL").map(trim_slash),
-            llm_model: get("LLM_MODEL").unwrap_or_else(|| "claude-haiku-5-5".into()),
             llm_effort: get("LLM_EFFORT").unwrap_or_else(|| "low".into()),
             whisper_model: get("WHISPER_MODEL").map(PathBuf::from),
             geocoder: flag("GEOCODER", true)?,
@@ -245,6 +288,19 @@ mod tests {
         assert!(load(&[("MAX_VIDEO_MB", "0")]).is_err());
         assert!(load(&[("LLM_PROVIDER", "anthropic")]).is_err());
         assert!(load(&[("LLM_PROVIDER", "local")]).is_err());
+        assert!(load(&[("LLM_PROVIDER", "cloudflare")]).is_err());
+        assert!(load(&[("WORKERS_AI_TOKEN", "t")]).is_err());
+        assert!(load(&[("WORKERS_AI_TOKEN", "t"), ("WORKERS_AI_ACCOUNT", "../me")]).is_err());
+        let account = "0123456789abcdef0123456789abcdef";
+        let c = load(&[("WORKERS_AI_TOKEN", "t"), ("WORKERS_AI_ACCOUNT", account)]).unwrap();
+        assert_eq!(c.llm_provider, LlmProvider::Cloudflare);
+        assert!(c.llm_model.starts_with("@cf/"));
+        assert!(
+            c.workers_ai
+                .unwrap()
+                .base_url
+                .ends_with(&format!("/{account}/ai"))
+        );
         assert!(load(&[("DAILY_LIMIT", "-1")]).is_err());
     }
 

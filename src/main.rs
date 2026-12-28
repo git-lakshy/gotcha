@@ -279,7 +279,7 @@ fn build_services(
             llm_provider: LlmProvider::Heuristic,
             ..config.clone()
         })?,
-        transcriber: build_transcriber(config.whisper_model.as_deref())?,
+        transcriber: build_transcriber(config)?,
     })
 }
 
@@ -340,7 +340,7 @@ fn warn_about_gaps(config: &Config) {
     }
     if config.llm_provider == LlmProvider::Heuristic {
         tracing::warn!(
-            "NO MODEL IS SET: videos are not looked at, reels are filed by their words only. Set ANTHROPIC_API_KEY, or LLM_PROVIDER=local."
+            "NO MODEL IS SET: videos are not looked at, reels are filed by their words only. Set WORKERS_AI_ACCOUNT and WORKERS_AI_TOKEN (free)."
         );
     }
     if config.allowed_senders.is_empty() && !config.open_signup {
@@ -624,29 +624,32 @@ async fn doctor() -> anyhow::Result<()> {
         }
         Err(e) => broken |= !report(false, "ffmpeg", format!("{e:#}")),
     }
-    match config.whisper_model.as_deref() {
-        None => {
+    match (config.whisper_model.as_deref(), &config.workers_ai) {
+        (None, None) => {
             report(
                 false,
-                "whisper",
-                "WHISPER_MODEL not set; speech in reels is not indexed",
+                "ears",
+                "no speech model: what is said in reels is not indexed",
             );
         }
-        Some(path) if !path.is_file() => {
+        (None, Some(_)) => {
+            report(true, "ears", "Whisper on Cloudflare Workers AI");
+        }
+        (Some(path), _) if !path.is_file() => {
             broken |= !report(
                 false,
-                "whisper",
+                "ears",
                 format!(
                     "{} does not exist; see scripts/fetch-whisper-model.sh",
                     path.display()
                 ),
             );
         }
-        Some(path) => match build_transcriber(Some(path)) {
+        (Some(path), _) => match build_transcriber(&config) {
             Ok(_) => {
-                report(true, "whisper", path.display());
+                report(true, "ears", path.display());
             }
-            Err(e) => broken |= !report(false, "whisper", format!("{e:#}")),
+            Err(e) => broken |= !report(false, "ears", format!("{e:#}")),
         },
     }
     // Built as `serve` would build them; nothing is contacted.
@@ -670,9 +673,14 @@ async fn doctor() -> anyhow::Result<()> {
         LlmProvider::Heuristic => report(
             false,
             "eyes",
-            "no model: videos are not looked at. Set ANTHROPIC_API_KEY, or LLM_PROVIDER=local",
+            "no model: videos are not looked at. Set WORKERS_AI_ACCOUNT and WORKERS_AI_TOKEN (free)",
         ),
         LlmProvider::Anthropic => report(true, "eyes", format!("Claude, {}", config.llm_model)),
+        LlmProvider::Cloudflare => report(
+            true,
+            "eyes",
+            format!("Cloudflare Workers AI, {}", config.llm_model),
+        ),
         LlmProvider::Local => report(true, "eyes", format!("local model, {}", config.llm_model)),
     };
     if config.open_links {
