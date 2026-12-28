@@ -59,14 +59,31 @@ fn who(app: &App, sender: &str, recipient: &str) -> Who {
     Who::Stranger
 }
 
+/// Today's.
+fn invitation(sender: &str) -> Fingerprint {
+    let day = (now() / 86_400).to_string();
+    Fingerprint::new(&["invited", sender, &day])
+}
+
+/// Whether nothing this person writes today would change anything. Reading it would
+/// only use up requests, which spam must not take from everybody else.
+pub(super) fn is_settled(app: &App, sender: &str) -> anyhow::Result<bool> {
+    if app.config.allows(sender) {
+        return Ok(false);
+    }
+    if app.config.waitlist_url.is_none() {
+        return Ok(lock(&app.strangers).contains(&format!("sender {sender}")));
+    }
+    seen::contains(&app.db, &invitation(sender))
+}
+
 /// The way in for somebody who is not allowed, once a day. Without `WAITLIST_URL`
 /// they get no reply at all.
 fn invite(app: &App, sender: &str) -> anyhow::Result<Option<Outgoing>> {
     let Some(url) = &app.config.waitlist_url else {
         return Ok(None);
     };
-    let day = (now() / 86_400).to_string();
-    let print = Fingerprint::new(&["invited", sender, &day]);
+    let print = invitation(sender);
     if seen::contains(&app.db, &print)? {
         return Ok(None);
     }

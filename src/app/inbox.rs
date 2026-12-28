@@ -14,6 +14,8 @@ const EVERY: Duration = Duration::from_secs(4);
 const LONGEST: Duration = Duration::from_secs(5 * 60);
 /// Messages from before the bot was first connected are not answered.
 const START: &str = "zernio:start";
+/// The newest change that has been dealt with.
+const SEEN: &str = "zernio:seen";
 
 fn failed(e: anyhow::Error) -> StageError {
     StageError::Transient(e)
@@ -26,17 +28,20 @@ fn place(conversation: &str) -> String {
 /// One look at every conversation that changed. Handling a message twice does
 /// nothing, so after a crash it is simply read again.
 pub async fn look(app: &Arc<App>, zernio: &Zernio) -> Result<(), StageError> {
-    let conversations = zernio.conversations().await?;
-    let start = match app.db.kv_get(START).map_err(failed)? {
+    let started = app.db.kv_get(START).map_err(failed)?;
+    let seen = app.db.kv_get(SEEN).map_err(failed)?.or(started.clone());
+    let conversations = zernio.conversations(seen.as_deref()).await?;
+    let newest = conversations.iter().map(|c| c.updated_at.clone()).max();
+    let start = match started {
         Some(start) => start,
         None => {
             // Times are Zernio's own and all written alike, so they compare as text.
-            let newest = conversations.iter().map(|c| c.updated_at.as_str()).max();
-            let newest = newest.unwrap_or("0").to_string();
-            app.db.kv_set(START, &newest).map_err(failed)?;
-            newest
+            let start = newest.clone().unwrap_or("0".to_string());
+            app.db.kv_set(START, &start).map_err(failed)?;
+            start
         }
     };
+    let mut trouble = None;
     for conversation in conversations {
         let key = place(&conversation.id);
         let kept = app.db.kv_get(&key).map_err(failed)?.unwrap_or_default();
@@ -45,8 +50,25 @@ pub async fn look(app: &Arc<App>, zernio: &Zernio) -> Result<(), StageError> {
             continue;
         }
         app.note_follower(&conversation.person, conversation.follows);
+        if incoming::is_settled(app, &conversation.person).map_err(failed)? {
+            let read = format!("{} {read_to}", conversation.updated_at);
+            app.db.kv_set(&key, &read).map_err(failed)?;
+            continue;
+        }
         let mut read_to = read_to.to_string();
-        for message in zernio.messages(&conversation.id).await? {
+        let messages = match zernio.messages(&conversation.id).await {
+            Ok(messages) => messages,
+            // One that cannot be read must not keep the others waiting.
+            Err(e) => {
+                tracing::warn!(error = %app.redact(&e), "could not read a conversation");
+                if e.is_transient() {
+                    trouble = Some(e);
+                    continue;
+                }
+                Vec::new()
+            }
+        };
+        for message in messages {
             if message.sent_at < read_to && !message.deleted {
                 continue;
             }
@@ -67,6 +89,12 @@ pub async fn look(app: &Arc<App>, zernio: &Zernio) -> Result<(), StageError> {
         app.db
             .kv_set(&key, &format!("{} {read_to}", conversation.updated_at))
             .map_err(failed)?;
+    }
+    if let Some(e) = trouble {
+        return Err(e);
+    }
+    if let Some(newest) = newest.filter(|n| seen.as_ref().is_none_or(|seen| n > seen)) {
+        app.db.kv_set(SEEN, &newest).map_err(failed)?;
     }
     Ok(())
 }

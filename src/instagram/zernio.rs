@@ -26,7 +26,14 @@ use crate::{
 
 const TIMEOUT: Duration = Duration::from_secs(20);
 const MAX_REPLY_BYTES: usize = 1024 * 1024;
-const RETRIES: [Duration; 2] = [Duration::from_secs(1), Duration::from_secs(4)];
+/// The last one outlasts a short burst over the 60 requests a minute.
+const RETRIES: [Duration; 3] = [
+    Duration::from_secs(1),
+    Duration::from_secs(4),
+    Duration::from_secs(15),
+];
+/// Of 50 conversations each.
+const MAX_PAGES: usize = 10;
 /// How far the clocks may differ, and how long a copied delivery stays good.
 const MAX_AGE_SECS: i64 = 300;
 const WEBHOOK_NAME: &str = "gotcha";
@@ -342,12 +349,35 @@ impl Zernio {
         })
     }
 
-    /// The ones with the newest messages.
-    pub async fn conversations(&self) -> Result<Vec<Conversation>, StageError> {
+    /// The ones with the newest messages, with `since` at least back to that time.
+    pub async fn conversations(
+        &self,
+        since: Option<&str>,
+    ) -> Result<Vec<Conversation>, StageError> {
         let account = self.account()?;
-        let path = format!("/conversations?platform=instagram&accountId={account}&limit=50");
-        let page = self.call(Method::GET, &path, None).await?;
-        Ok(rows(&page)
+        let mut found = Vec::new();
+        let mut path = format!("/conversations?platform=instagram&accountId={account}&limit=50");
+        let first = path.len();
+        for _ in 0..MAX_PAGES {
+            let page = self.call(Method::GET, &path, None).await?;
+            let conversations = Self::listed(&page);
+            let all_new = since
+                .is_some_and(|since| conversations.iter().all(|c| c.updated_at.as_str() > since));
+            found.extend(conversations);
+            let next = text(&page, "/pagination/nextCursor");
+            let is_cursor = |b: u8| b.is_ascii_alphanumeric() || b"-_.=".contains(&b);
+            if !all_new || next.is_empty() || !next.bytes().all(is_cursor) {
+                break;
+            }
+            path.truncate(first);
+            path.push_str("&cursor=");
+            path.push_str(next);
+        }
+        Ok(found)
+    }
+
+    fn listed(page: &Value) -> Vec<Conversation> {
+        rows(page)
             .map(|c| Conversation {
                 id: text(c, "/id").to_string(),
                 updated_at: text(c, "/updatedAt").to_string(),
@@ -355,7 +385,7 @@ impl Zernio {
                 follows: c.pointer("/instagramProfile/isFollower") == Some(&json!(true)),
             })
             .filter(|c| is_plain(&c.id) && !c.updated_at.is_empty())
-            .collect())
+            .collect()
     }
 
     /// What people wrote in a conversation lately, oldest first.

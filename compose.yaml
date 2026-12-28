@@ -7,7 +7,6 @@ services:
   bot:
     build: .
     image: gotcha
-    init: true
     restart: unless-stopped
     env_file: .env
     environment:

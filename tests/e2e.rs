@@ -21,6 +21,10 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tempfile::TempDir;
 use tower::ServiceExt;
+use wiremock::{
+    Mock, MockServer, ResponseTemplate,
+    matchers::{method, path, query_param, query_param_is_missing},
+};
 
 use reel_bot::{
     app::{
@@ -2632,10 +2636,6 @@ async fn unsigned_messages_by_zernio_are_refused() {
 
 #[tokio::test]
 async fn messages_are_asked_for_without_a_public_address() {
-    use wiremock::{
-        Mock, MockServer, ResponseTemplate,
-        matchers::{method, path},
-    };
     let server = MockServer::start().await;
     let h = harness_with(
         |p| {
@@ -2910,4 +2910,110 @@ async fn shared_posts_are_ignored() {
         assert!(h.deliver(OWNER, post).await.is_empty(), "{kind}");
     }
     assert_eq!(h.total(), 0);
+}
+
+/// A bot that asks Zernio, and the server it asks.
+async fn asking() -> (Harness, Arc<Zernio>, MockServer) {
+    let server = MockServer::start().await;
+    let h = harness_with(
+        |p| {
+            p.retain(|(name, _)| !name.starts_with("IG_"));
+            set(p, "ZERNIO_API_KEY", ZERNIO_KEY);
+            set(p, "ZERNIO_ACCOUNT_ID", "acc");
+            set(p, "ZERNIO_BASE_URL", &server.uri());
+            set(p, "WAITLIST_URL", WAITLIST);
+        },
+        |e| e,
+    );
+    h.app.db.kv_set("zernio:start", "2026-01-01").unwrap();
+    let zernio = h.app.services.zernio.clone().unwrap();
+    (h, zernio, server)
+}
+
+fn chat(id: &str, person: &str, updated_at: &str) -> Value {
+    json!({ "id": id, "participantId": person, "updatedAt": updated_at })
+}
+
+async fn answers(server: &MockServer, at: &str, status: u16, body: Value) {
+    Mock::given(method("GET"))
+        .and(path(at))
+        .respond_with(ResponseTemplate::new(status).set_body_json(body))
+        .mount(server)
+        .await;
+}
+
+fn hello_at(sender: &str, id: &str, sent_at: &str) -> Value {
+    let mut message = from(sender, id, Some("hi"), None);
+    message["sentAt"] = json!(sent_at);
+    json!({ "data": [message] })
+}
+
+#[tokio::test]
+async fn spam_from_strangers_costs_no_requests() {
+    let (h, zernio, server) = asking().await;
+    let mut said = 0;
+    for second in 1..=5 {
+        server.reset().await;
+        let at = format!("2026-01-02T10:00:0{second}.000Z");
+        let chats = json!({ "data": [chat("c1", "888", &at)] });
+        answers(&server, "/conversations", 200, chats).await;
+        let messages = hello_at("888", &format!("m{second}"), &at);
+        answers(&server, "/conversations/c1/messages", 200, messages).await;
+        inbox::look(&h.app, &zernio).await.unwrap();
+        h.app.flush_deliveries().await;
+        said += h.messenger.take().len();
+        let asked = server.received_requests().await.unwrap().len();
+        assert_eq!(asked, if second == 1 { 2 } else { 1 }, "message {second}");
+    }
+    assert_eq!(said, 1);
+}
+
+#[tokio::test]
+async fn a_conversation_that_fails_does_not_stop_the_others() {
+    let (h, zernio, server) = asking().await;
+    let at = "2026-01-02T10:00:00.000Z";
+    let chats = json!({ "data": [chat("bad", "888", at), chat("good", OWNER, at)] });
+    answers(&server, "/conversations", 200, chats).await;
+    answers(&server, "/conversations/bad/messages", 404, json!({})).await;
+    let messages = hello_at(OWNER, "m1", at);
+    answers(&server, "/conversations/good/messages", 200, messages).await;
+    inbox::look(&h.app, &zernio).await.unwrap();
+    h.app.flush_deliveries().await;
+    assert_eq!(h.messenger.take().len(), 1);
+    // Left alone until something changes in it.
+    inbox::look(&h.app, &zernio).await.unwrap();
+    let asked = server.received_requests().await.unwrap();
+    let bad = asked.iter().filter(|r| r.url.path().contains("bad"));
+    assert_eq!(bad.count(), 1);
+}
+
+#[tokio::test]
+async fn every_chat_that_changed_is_found_after_a_pause() {
+    let (h, zernio, server) = asking().await;
+    let old = "2025-12-31T10:00:00.000Z";
+    let new = "2026-01-02T10:00:00.000Z";
+    let mut first = json!({ "data": [chat("c1", OWNER, new)] });
+    first["pagination"] = json!({ "nextCursor": "two" });
+    let mut second = json!({ "data": [chat("c2", OWNER, new), chat("c3", OWNER, old)] });
+    second["pagination"] = json!({ "nextCursor": "three" });
+    Mock::given(path("/conversations"))
+        .and(query_param("cursor", "two"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(second))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(path("/conversations"))
+        .and(query_param_is_missing("cursor"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(first))
+        .mount(&server)
+        .await;
+    for (id, message) in [("c1", "m1"), ("c2", "m2")] {
+        let at = format!("/conversations/{id}/messages");
+        answers(&server, &at, 200, hello_at(OWNER, message, new)).await;
+    }
+    inbox::look(&h.app, &zernio).await.unwrap();
+    h.app.flush_deliveries().await;
+    assert_eq!(h.messenger.take().len(), 2);
+    // Once that is done, one page is enough.
+    inbox::look(&h.app, &zernio).await.unwrap();
 }
