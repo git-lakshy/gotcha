@@ -26,6 +26,8 @@ pub enum Outgoing {
     Cards {
         to: String,
         cards: Vec<Card>,
+        /// Whether there is a next page.
+        more: bool,
     },
 }
 
@@ -40,7 +42,7 @@ pub async fn deliver(app: &App, outgoing: Vec<Outgoing>) {
     for item in outgoing {
         match item {
             Outgoing::Text { to, text } => send_text(app, &to, &text).await,
-            Outgoing::Cards { to, cards } => send_cards(app, &to, cards).await,
+            Outgoing::Cards { to, cards, more } => send_cards(app, &to, cards, more).await,
             Outgoing::Video { to, reel_id } => {
                 if let Err(e) = send_video(app, &to, reel_id).await {
                     tracing::warn!(reel = reel_id, error = %app.redact(format!("{e:#}")), "could not send a video");
@@ -54,7 +56,7 @@ pub async fn deliver(app: &App, outgoing: Vec<Outgoing>) {
 }
 
 /// Extra to a list that has been sent, so a failure is only logged.
-async fn send_cards(app: &App, to: &str, mut cards: Vec<Card>) {
+async fn send_cards(app: &App, to: &str, mut cards: Vec<Card>, more: bool) {
     let Some(messenger) = &app.services.messenger else {
         return;
     };
@@ -64,7 +66,7 @@ async fn send_cards(app: &App, to: &str, mut cards: Vec<Card>) {
             card.picture = cover.filter(|url| links::is_fetchable(url, &app.config.media_hosts));
         }
     }
-    match tokio::time::timeout(SEND_TIMEOUT, messenger.send_cards(to, &cards)).await {
+    match tokio::time::timeout(SEND_TIMEOUT, messenger.send_cards(to, &cards, more)).await {
         Ok(Ok(())) => {}
         Ok(Err(e)) => tracing::warn!(error = %app.redact(e), "could not send cards"),
         Err(_) => tracing::warn!("sending cards timed out"),

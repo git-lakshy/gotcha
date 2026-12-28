@@ -12,7 +12,10 @@ pub enum Command {
     Places(Option<String>),
     Send(i64),
     Info(i64),
-    /// By its number in the list that was sent last.
+    /// The next page of the list that was sent last.
+    More,
+    /// By its number in that list. Not advertised: cards have a button, but a
+    /// computer shows no cards.
     Pick(usize),
     Delete(i64),
     Recat(i64, Category),
@@ -81,6 +84,8 @@ pub fn parse(text: &str) -> Command {
                 None => Command::Search(truncate(&words, MAX_QUERY_BYTES).to_string()),
             }
         }
+        ("more" | "next", []) => Command::More,
+        ("show", [more]) if more.eq_ignore_ascii_case("more") => Command::More,
         ("recent", []) => Command::Recent,
         ("stats", []) => Command::Stats,
         ("web", []) => Command::Web,
@@ -115,6 +120,17 @@ pub fn parse(text: &str) -> Command {
         },
         _ => search(),
     }
+}
+
+/// What to type to ask the same again, for the commands that answer with a list.
+pub fn repeat(command: &Command) -> Option<String> {
+    Some(match command {
+        Command::Recent => "recent".to_string(),
+        Command::Category(category) => category.as_str().to_string(),
+        Command::Places(Some(city)) => format!("places {city}"),
+        Command::Search(query) => format!("find {query}"),
+        _ => return None,
+    })
 }
 
 #[cfg(test)]
@@ -174,6 +190,27 @@ mod tests {
             parse("forget me not flowers"),
             search("forget me not flowers")
         );
+    }
+
+    #[test]
+    fn a_list_can_be_asked_for_again() {
+        for text in ["more", "Show more", "/next"] {
+            assert_eq!(parse(text), Command::More, "{text}");
+        }
+        assert_eq!(parse("more momos"), search("more momos"));
+        for text in [
+            "recent",
+            "food",
+            "missed this",
+            "places new delhi",
+            "best momos",
+            "more momos",
+        ] {
+            let command = parse(text);
+            let again = repeat(&command).unwrap();
+            assert_eq!(parse(&again), command, "{text} as {again}");
+        }
+        assert_eq!(repeat(&Command::Help), None);
     }
 
     #[test]

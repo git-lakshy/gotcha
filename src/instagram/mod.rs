@@ -31,6 +31,12 @@ pub trait Messenger: Send + Sync {
     async fn send_text(&self, recipient_id: &str, text: &str) -> Result<(), StageError>;
     /// `url` must be publicly reachable over https, 25 MB at most.
     async fn send_video(&self, recipient_id: &str, url: &str) -> Result<(), StageError>;
-    /// Ten at most.
-    async fn send_cards(&self, recipient_id: &str, cards: &[Card]) -> Result<(), StageError>;
+    /// Ten at most. With `more`, a button below them says "Show more", and a tap on
+    /// it arrives as that text.
+    async fn send_cards(
+        &self,
+        recipient_id: &str,
+        cards: &[Card],
+        more: bool,
+    ) -> Result<(), StageError>;
 }

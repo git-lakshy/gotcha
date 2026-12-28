@@ -49,6 +49,8 @@ pub async fn look(app: &Arc<App>, zernio: &Zernio) -> Result<(), StageError> {
             if message.sent_at < read_to && !message.deleted {
                 continue;
             }
+            // Beside the time of this line, how long it took to get here.
+            tracing::debug!(sent_at = %message.sent_at, "read a message");
             read_to = read_to.max(message.sent_at);
             let body = message.body.to_string();
             let (replies, ok) = blocking(app, move |app| incoming::ingest(app, body.as_bytes()))

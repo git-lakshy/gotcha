@@ -84,7 +84,7 @@ impl Messenger for FakeMessenger {
         self.videos.lock().unwrap().push((to.into(), url.into()));
         Ok(())
     }
-    async fn send_cards(&self, _to: &str, cards: &[Card]) -> Result<(), StageError> {
+    async fn send_cards(&self, _to: &str, cards: &[Card], _more: bool) -> Result<(), StageError> {
         *self.cards.lock().unwrap() = cards.to_vec();
         Ok(())
     }
@@ -2098,7 +2098,7 @@ async fn each_sender_has_a_library_of_their_own() {
             "{text}: {said}"
         );
         let listed = h.app.db.kv_get(&format!("list:{OTHER}")).unwrap();
-        assert_eq!(listed.as_deref(), Some("2"), "{text}: {said}");
+        assert!(listed.unwrap().ends_with("\"ids\":[2]}"), "{text}: {said}");
     }
     assert!(ask("b1", "stats").await.starts_with("1 "));
     for (mid, text) in [("c1", "info 1"), ("c2", "send 1"), ("c3", "delete 1")] {
@@ -2760,7 +2760,7 @@ async fn a_list_comes_with_cards_and_is_picked_from_by_number() {
         said[0].starts_with("3 saved in food, newest today\n\n1. "),
         "{said:?}"
     );
-    assert!(said[0].ends_with("Send a number to see it."), "{said:?}");
+    assert!(!said[0].contains("Send more"), "{said:?}");
     assert!(!said[0].contains("http"), "{said:?}");
 
     let cards = h.messenger.cards.lock().unwrap().clone();
@@ -2783,11 +2783,60 @@ async fn a_list_comes_with_cards_and_is_picked_from_by_number() {
     assert!(said[0].contains("food, saved today, #2"), "{said:?}");
     assert_eq!(said[1], link(2));
     let said = h.say("a3", "9").await;
-    assert_eq!(said, ["The last list has 3 reels. Send a number from it."]);
+    assert_eq!(said, ["The last list has 3 reels."]);
     h.say("a4", "delete 3").await;
     assert_eq!(h.say("a5", "1").await, ["That one is deleted."]);
 
     // The list goes with everything else.
     h.say("a6", "forget me yes").await;
     assert_eq!(h.app.db.kv_get(&format!("list:{OWNER}")).unwrap(), None);
+}
+
+#[tokio::test]
+async fn more_goes_on_where_the_last_list_ended() {
+    let h = harness();
+    let none = h.say("a0", "more").await;
+    assert!(none[0].starts_with("There is no list"), "{none:?}");
+    for i in 1..=12 {
+        let caption = format!("momos stall {i}");
+        h.deliver(OWNER, reel(&format!("m{i}"), &format!("{i}"), &caption))
+            .await;
+    }
+    h.work().await;
+
+    for (id, ask, headers) in [
+        (
+            "b",
+            "food",
+            [
+                "12 saved in food, newest today",
+                "6 to 10 of 12 saved in food",
+                "11 to 12 of 12 saved in food",
+            ],
+        ),
+        (
+            "c",
+            "/find momos",
+            ["The 5 closest to momos", "More for momos", "More for momos"],
+        ),
+    ] {
+        let mut listed = Vec::new();
+        for (page, header) in headers.iter().enumerate() {
+            let text = if page == 0 { ask } else { "Show more" };
+            let said = h.say(&format!("{id}{page}"), text).await;
+            assert!(said[0].starts_with(&format!("{header}\n\n")), "{said:?}");
+            assert_eq!(said[0].contains("Send more"), page < 2, "{said:?}");
+            let lines = said[0].lines().filter(|line| line.contains(". "));
+            listed.extend(lines.map(str::to_string));
+        }
+        assert_eq!(listed.len(), 12, "{listed:?}");
+        for (number, line) in (1..).zip(&listed) {
+            assert!(line.starts_with(&format!("{number}. ")), "{listed:?}");
+        }
+        let names: HashSet<_> = listed.iter().filter_map(|l| l.split_once(". ")).collect();
+        let names: HashSet<_> = names.into_iter().map(|(_, name)| name).collect();
+        assert_eq!(names.len(), 12, "each once: {listed:?}");
+        let said = h.say(&format!("{id}end"), "more").await;
+        assert_eq!(said, ["That was all of them."]);
+    }
 }

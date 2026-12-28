@@ -4,7 +4,7 @@ use crate::{
     db::{Db, list_key},
     instagram::Card,
     search::SearchQuery,
-    types::{Category, Reel, now, truncate},
+    types::{Category, Reel, now},
 };
 
 use super::{
@@ -28,14 +28,14 @@ pub(super) fn run(app: &App, sender: &str, command: Command) -> anyhow::Result<V
             replies::HELLO
         }
         .to_string(),
-        Command::Recent => {
-            let reels = db.recent(replies::MAX_RESULTS as u32, 0)?;
-            if reels.is_empty() {
-                replies::WELCOME.to_string()
-            } else {
-                let header = replies::count_line(db.stats()?.total, "", &reels, now());
-                return show(app, sender, &header, &reels);
-            }
+        Command::Recent | Command::Category(_) | Command::Places(Some(_)) | Command::Search(_) => {
+            return list(app, sender, command, Shown::default());
+        }
+        Command::More => {
+            let Some(shown) = Shown::load(app, sender)? else {
+                return Ok(vec![text_to(sender, replies::NOTHING_BEFORE)]);
+            };
+            return list(app, sender, commands::parse(&shown.ask), shown);
         }
         Command::Stats => replies::stats(&db.stats()?),
         Command::Web => app
@@ -47,48 +47,19 @@ pub(super) fn run(app: &App, sender: &str, command: Command) -> anyhow::Result<V
                 || replies::NO_WEB.to_string(),
                 |(base, token)| replies::web_link(base, &token),
             ),
-        Command::Category(category) => {
-            let reels = db.by_category(category, replies::MAX_RESULTS as u32)?;
-            if reels.is_empty() {
-                format!("Nothing in {} yet.", category.label())
-            } else {
-                let counts = db.stats()?.by_category;
-                let total = counts.iter().find(|(c, _)| *c == category);
-                let place = match category {
-                    Category::Missed => " that I couldn't place".to_string(),
-                    category => format!(" in {}", category.label()),
-                };
-                let total = total.map_or(reels.len() as u64, |(_, n)| *n);
-                let header = replies::count_line(total, &place, &reels, now());
-                return show(app, sender, &header, &reels);
-            }
-        }
         Command::Places(None) => replies::places(&reels_with_places(db)?),
-        Command::Places(Some(city)) => {
-            let reels = db.by_place(&city, replies::MAX_RESULTS as u32 + 1)?;
-            if reels.is_empty() {
-                // "places waterfall" is more likely a search than a town.
-                return search(app, sender, &format!("places {city}"));
-            } else {
-                let header = found_header(&city, &reels);
-                return show(app, sender, &header, &reels);
-            }
-        }
-        Command::Search(query) => return search(app, sender, &query),
         Command::Info(id) => match db.get_reel(id)? {
             None => no_reel(id),
             Some(reel) => return Ok(whole(app, sender, &reel)),
         },
         Command::Pick(number) => {
-            let list = app.db.kv_get(&list_key(sender))?.unwrap_or_default();
-            let id = list.split(',').nth(number.saturating_sub(1));
-            match id.and_then(|id| id.parse().ok()) {
-                None if list.is_empty() => return search(app, sender, &number.to_string()),
-                None => format!(
-                    "The last list has {} reels. Send a number from it.",
-                    list.split(',').count()
-                ),
-                Some(id) => match db.get_reel(id)? {
+            let Some(shown) = Shown::load(app, sender)? else {
+                let search = Command::Search(number.to_string());
+                return list(app, sender, search, Shown::default());
+            };
+            match shown.ids.get(number.saturating_sub(1)) {
+                None => format!("The last list has {} reels.", shown.ids.len()),
+                Some(id) => match db.get_reel(*id)? {
                     None => "That one is deleted.".to_string(),
                     Some(reel) => return Ok(whole(app, sender, &reel)),
                 },
@@ -151,51 +122,118 @@ fn reels_with_places(db: &Db) -> anyhow::Result<Vec<Reel>> {
     Ok(found)
 }
 
-fn search(app: &App, sender: &str, query: &str) -> anyhow::Result<Vec<Outgoing>> {
-    let db = &app.db.library(sender);
-    let query = truncate(query, commands::MAX_QUERY_BYTES);
-    let reels = db.search(
-        &SearchQuery {
-            text: query,
-            category: None,
-        },
-        replies::MAX_RESULTS as u32 + 1,
-    )?;
-    if !reels.is_empty() {
-        return show(app, sender, &found_header(query, &reels), &reels);
+/// The list a person was sent last: what they asked, and which reels they were
+/// shown, so that "more" goes on from there.
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+struct Shown {
+    ask: String,
+    ids: Vec<i64>,
+}
+
+impl Shown {
+    fn load(app: &App, sender: &str) -> anyhow::Result<Option<Self>> {
+        let kept = app.db.kv_get(&list_key(sender))?;
+        Ok(kept.and_then(|json| serde_json::from_str(&json).ok()))
     }
-    let reply = if db.recent(1, 0)?.is_empty() {
-        replies::WELCOME.to_string()
-    } else {
-        format!(
-            "Nothing saved matches \"{}\". Try fewer words, or type recent.",
-            reply_line(query, 60)
-        )
-    };
-    Ok(vec![text_to(sender, reply)])
+
+    fn save(&self, app: &App, sender: &str) -> anyhow::Result<()> {
+        app.db
+            .kv_set(&list_key(sender), &serde_json::to_string(self)?)
+    }
 }
 
-/// `reels` may hold one more than is shown.
-fn found_header(query: &str, reels: &[Reel]) -> String {
-    let shown = reels.len().min(replies::MAX_RESULTS);
-    replies::found_line(query, shown, reels.len() > shown)
+/// The best `limit` reels for a command that asks for some.
+fn find(db: &Db, ask: &Command, limit: u32) -> anyhow::Result<Vec<Reel>> {
+    match ask {
+        Command::Recent => db.recent(limit, 0),
+        Command::Category(category) => db.by_category(*category, limit),
+        Command::Places(Some(city)) => db.by_place(city, limit),
+        Command::Search(text) => {
+            let category = None;
+            db.search(&SearchQuery { text, category }, limit)
+        }
+        _ => Ok(Vec::new()),
+    }
 }
 
-/// A list, remembered so that a number picks from it, and the same reels as cards.
-fn show(app: &App, sender: &str, header: &str, reels: &[Reel]) -> anyhow::Result<Vec<Outgoing>> {
-    let shown = reels.get(..replies::MAX_RESULTS).unwrap_or(reels);
-    let ids: Vec<String> = shown.iter().map(|r| r.id.to_string()).collect();
-    app.db.kv_set(&list_key(sender), &ids.join(","))?;
-    let mut out = vec![text_to(sender, replies::list(header, shown))];
-    let cards: Vec<Card> = shown
+/// The next page of what was asked for, as a list and as cards.
+fn list(app: &App, sender: &str, ask: Command, mut shown: Shown) -> anyhow::Result<Vec<Outgoing>> {
+    let db = &app.db.library(sender);
+    let before = shown.ids.len();
+    // One extra tells whether there are more.
+    let limit = u32::try_from(before + replies::PAGE + 1).unwrap_or(u32::MAX);
+    let mut reels = find(db, &ask, limit)?;
+    reels.retain(|reel| !shown.ids.contains(&reel.id));
+    if reels.is_empty() {
+        return match ask {
+            _ if before > 0 => Ok(vec![text_to(sender, replies::NO_MORE)]),
+            // "places waterfall" is more likely a search than a town.
+            Command::Places(Some(city)) => {
+                let search = Command::Search(format!("places {city}"));
+                list(app, sender, search, shown)
+            }
+            ask => Ok(vec![text_to(sender, nothing(db, &ask)?)]),
+        };
+    }
+    let more = reels.len() > replies::PAGE;
+    reels.truncate(replies::PAGE);
+
+    let header = header(db, &ask, before, &reels, more)?;
+    shown.ask = commands::repeat(&ask).unwrap_or_default();
+    shown.ids.extend(reels.iter().map(|reel| reel.id));
+    shown.save(app, sender)?;
+
+    let to = sender.to_string();
+    let text = replies::list(&header, before, &reels, more);
+    let cards: Vec<Card> = reels
         .iter()
-        .filter_map(|r| replies::card(r, now()))
+        .filter_map(|reel| replies::card(reel, now()))
         .collect();
+    let mut out = vec![text_to(sender, text)];
     if !cards.is_empty() {
-        let to = sender.to_string();
-        out.push(Outgoing::Cards { to, cards });
+        out.push(Outgoing::Cards { to, cards, more });
     }
     Ok(out)
+}
+
+fn header(
+    db: &Db,
+    ask: &Command,
+    before: usize,
+    reels: &[Reel],
+    more: bool,
+) -> anyhow::Result<String> {
+    let counted = |total: u64, place: &str| {
+        let line = replies::count_line(total, place, before, reels, now());
+        Ok(line)
+    };
+    match ask {
+        Command::Category(category) => {
+            let counts = db.stats()?.by_category;
+            let total = counts.iter().find(|(c, _)| c == category);
+            let total = total.map_or(0, |(_, count)| *count);
+            match category {
+                Category::Missed => counted(total, " that I couldn't place"),
+                category => counted(total, &format!(" in {}", category.label())),
+            }
+        }
+        Command::Places(Some(words)) | Command::Search(words) => {
+            Ok(replies::found_line(words, before, reels.len(), more))
+        }
+        _ => counted(db.stats()?.total, ""),
+    }
+}
+
+/// The answer when there is nothing to list.
+fn nothing(db: &Db, ask: &Command) -> anyhow::Result<String> {
+    Ok(match ask {
+        Command::Category(category) => format!("Nothing in {} yet.", category.label()),
+        Command::Search(query) if !db.recent(1, 0)?.is_empty() => format!(
+            "Nothing saved matches \"{}\". Try fewer words, or type recent.",
+            reply_line(query, 60)
+        ),
+        _ => replies::WELCOME.to_string(),
+    })
 }
 
 /// What is known about a reel, then the reel. A link goes alone, because that is
