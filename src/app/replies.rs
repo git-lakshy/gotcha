@@ -4,11 +4,11 @@
 use crate::{
     db::Stats,
     instagram::Card,
-    types::{Category, Reel, ReelStatus},
+    types::{Reel, ReelStatus},
 };
 
 use super::{
-    files, links,
+    links,
     text::{ellipsize, one_line, reply_line, whole_words},
 };
 
@@ -23,7 +23,7 @@ pub const NO_MORE: &str = "That was all of them.";
 pub const NOTHING_BEFORE: &str =
     "There is no list to go on with. Type find and what you remember, like find momos in delhi.";
 
-pub const HELP: &str = "Share a reel or a post with me and I file it.\n\
+pub const HELP: &str = "Share a reel with me and I file it.\n\
 find momos in delhi: search by what you remember\n\
 recent: latest saves\n\
 food, travel, shopping, fitness, tech, learning, entertainment, other\n\
@@ -37,16 +37,23 @@ stats\n\
 web: see it all on a page\n\
 forget me: delete everything you saved";
 
+const ACCOUNT: &str = "@gotcha.on";
+
 /// What anything that is no command is answered with.
-pub fn hello(newest: Option<&Reel>) -> String {
+pub fn hello(newest: Option<&Reel>, follows: bool) -> String {
+    let first = if follows {
+        String::new()
+    } else {
+        format!("First, follow {ACCOUNT}.\n\n")
+    };
     match newest {
         Some(reel) => format!(
-            "Hi. Share a new reel to save it, or type find and what you remember about one, like:\nfind {}",
+            "Hi. {first}Share a new reel to save it, or type find and what you remember about one, like:\nfind {}",
             example(reel)
         ),
         None => format!(
-            "Hi, I'm gotcha. Share a reel with me: I watch it, note what and where it is, and keep it \
-             for you alone. To get it back, type find and what you remember, like:\nfind {EXAMPLE}"
+            "Hi, I'm gotcha. {first}Share a reel with me: I watch it, note what and where it is, and \
+             keep it for you alone. To get it back, type find and what you remember, like:\nfind {EXAMPLE}"
         ),
     }
 }
@@ -76,10 +83,15 @@ fn example(reel: &Reel) -> String {
 }
 
 /// Said to people who are not in yet.
-pub fn waitlist(url: &str) -> String {
+pub fn waitlist(url: &str, follows: bool) -> String {
+    let list = "the waitlist with your Instagram username or email";
+    let steps = if follows {
+        format!("To start, join {list}:")
+    } else {
+        format!("To start:\n1. Follow {ACCOUNT}\n2. Join {list}:")
+    };
     format!(
-        "Hi, I'm gotcha. Send me a reel and I keep it, then find it again when you ask.\n\n\
-         I'm letting people in from a waitlist. To join, enter your Instagram username here:\n{url}"
+        "Hi, I'm gotcha. Send me a reel and I keep it, then find it again when you ask.\n\n{steps}\n{url}"
     )
 }
 
@@ -95,7 +107,11 @@ pub fn web_link(base: &str, token: &str) -> String {
 }
 
 pub const UNSUPPORTED: &str =
-    "Unable to save that. Share a reel or a post with me, or paste its Instagram link.";
+    "Unable to save that. Share a reel with me, or paste its Instagram link.";
+
+pub fn note_full(id: i64) -> String {
+    format!("Unable to add that: the note of #{id} is full.")
+}
 
 pub fn daily_limit(limit: u32) -> String {
     format!(
@@ -177,20 +193,14 @@ pub fn entry(reel: &Reel, now: i64) -> String {
     out
 }
 
-pub fn card(
-    reel: &Reel,
-    now: i64,
-    link: Option<String>,
-    action: &'static str,
-    picture: Option<String>,
-) -> Card {
-    Card {
+/// The reel as a card, if it has a lasting link for its button.
+pub fn card(reel: &Reel, now: i64) -> Option<Card> {
+    Some(Card {
         title: title(reel),
         subtitle: ellipsize(&details(reel, now), 80),
-        link,
-        action,
-        picture,
-    }
+        link: link_of(reel)?,
+        picture: None,
+    })
 }
 
 /// One page of titles, after `before` others. Cards follow it, but not on a
@@ -292,59 +302,6 @@ pub fn places(reels: &[Reel]) -> String {
     out
 }
 
-/// What became of a reel. The `first` one of a person comes with how to find it.
-pub fn processed(reel: &Reel, caption_only: bool, first: bool) -> String {
-    if reel.category == Category::Missed {
-        return format!(
-            "Missed this one: I couldn't tell what #{0} is about. To file it, type recat {0} and a category, like food.",
-            reel.id
-        );
-    }
-    let mut out = format!(
-        "{}\nFiled in {}, #{}",
-        title(reel),
-        reel.category.label(),
-        reel.id
-    );
-    if caption_only {
-        out.push_str("\n\nI couldn't watch the video, so this is from its words only.");
-    } else if link_of(reel).is_none()
-        && reel
-            .video_path
-            .as_deref()
-            .is_some_and(|p| !files::is_video(p))
-    {
-        // Of a shared post Instagram passes on one picture and no link.
-        out.push_str(
-            "\n\nI only get the first picture of a shared post. If it has more, paste its link.",
-        );
-    }
-    if first {
-        out.push_str(&format!(
-            "\n\nTo get it back, type find and what you remember, like find {}.",
-            example(reel)
-        ));
-    }
-    ellipsize(&out, MAX_REPLY_BYTES)
-}
-
-pub fn put_off(id: i64) -> String {
-    format!(
-        "Saved #{id}. I've watched all the videos I can for today, so I'll file it within a day."
-    )
-}
-
-/// For a link that stays unopened (`OPEN_LINKS`) and came without words.
-pub fn link_only(id: i64) -> String {
-    format!(
-        "Saved #{id}, but only its link: I can't open it. Send it again with a few words (what, where) to find it later."
-    )
-}
-
-/// When it has failed for some minutes. Trying goes on for hours.
-pub const TROUBLE: &str =
-    "I'm having trouble with the reel you sent. I'll keep trying for a few hours.";
-
 pub fn gave_up(reel: &Reel) -> String {
     let which = match link_of(reel) {
         Some(link) => format!("Unable to save this reel:\n{link}\n\n"),
@@ -358,7 +315,7 @@ pub fn gave_up(reel: &Reel) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::types::Place;
+    use crate::types::{Category, Place};
 
     fn reel(id: i64, summary: &str, url: Option<&str>) -> Reel {
         Reel {
@@ -402,11 +359,10 @@ mod tests {
             list("Results:", 5, &reels[..PAGE], true),
             info(&reels[0], 1_000_000),
             places(&reels),
-            processed(&reels[0], true, true),
             gave_up(&reels[0]),
-            hello(Some(&reels[0])),
-            hello(None),
-            waitlist(&long_link),
+            hello(Some(&reels[0]), false),
+            hello(None, false),
+            waitlist(&long_link, false),
             HELP.to_string(),
         ] {
             assert!(text.len() <= MAX_REPLY_BYTES, "{} {text}", text.len());
@@ -429,10 +385,6 @@ mod tests {
              2. A showcase of 36 different animation styles for the buttons"
         );
         named.places.clear();
-        assert_eq!(
-            processed(&named, false, false),
-            "Hakka noodles\nFiled in food, #3"
-        );
         assert_eq!(
             info(&named, 86_400),
             "Hakka noodles\nfood, saved yesterday, #3\n\nA person cooks noodles."

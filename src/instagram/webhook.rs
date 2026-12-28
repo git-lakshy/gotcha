@@ -23,13 +23,6 @@ const MAX_TEXT_BYTES: usize = 4 * 1024;
 const MAX_TITLE_BYTES: usize = 10 * 1024;
 const MAX_URL_BYTES: usize = 8 * 1024;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AttachmentKind {
-    Reel,
-    Post,
-    Video,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InboundEvent {
     Media {
@@ -37,7 +30,6 @@ pub enum InboundEvent {
         recipient_id: String,
         message_id: String,
         index: u32,
-        kind: AttachmentKind,
         url: Option<String>,
         title: Option<String>,
         reel_video_id: Option<String>,
@@ -176,14 +168,16 @@ fn parse_message(item: &Value, events: &mut Vec<InboundEvent>) {
         .get("attachments")
         .and_then(Value::as_array)
         .map_or(&[] as &[Value], Vec::as_slice);
+    // Posts are ignored.
+    let is_post = |a: &Value| matches!(kind(a), "ig_post" | "post" | "share");
+    if !attachments.is_empty() && attachments.iter().all(is_post) {
+        return;
+    }
     let before = events.len();
     for (index, attachment) in (0u32..).zip(attachments.iter().take(MAX_ATTACHMENTS)) {
-        let kind = match attachment.get("type").and_then(Value::as_str) {
-            Some("ig_reel" | "reel") => AttachmentKind::Reel,
-            Some("ig_post" | "post" | "share") => AttachmentKind::Post,
-            Some("video") => AttachmentKind::Video,
-            _ => continue,
-        };
+        if !matches!(kind(attachment), "ig_reel" | "reel" | "video") {
+            continue;
+        }
         let payload = attachment.get("payload").and_then(Value::as_object);
         let field = |key: &str| payload.and_then(|p| string(p, key));
         events.push(InboundEvent::Media {
@@ -191,7 +185,6 @@ fn parse_message(item: &Value, events: &mut Vec<InboundEvent>) {
             recipient_id: recipient_id.clone(),
             message_id: message_id.clone(),
             index,
-            kind,
             // A cut-off URL would point somewhere else, so drop it instead.
             url: field("url")
                 .filter(|u| !u.is_empty() && u.len() <= MAX_URL_BYTES)
@@ -201,11 +194,7 @@ fn parse_message(item: &Value, events: &mut Vec<InboundEvent>) {
                 .filter(|t| !t.trim().is_empty())
                 .map(str::to_owned),
             reel_video_id: payload
-                .and_then(|p| {
-                    p.get("reel_video_id")
-                        .filter(|id| !id.is_null())
-                        .or(p.get("ig_post_media_id"))
-                })
+                .and_then(|p| p.get("reel_video_id"))
                 .and_then(|id| identifier(id, MAX_ACCOUNT_ID_BYTES)),
             note: text.clone(),
         });
@@ -230,6 +219,11 @@ fn parse_message(item: &Value, events: &mut Vec<InboundEvent>) {
 
 fn string<'a>(object: &'a Map<String, Value>, key: &str) -> Option<&'a str> {
     object.get(key).and_then(Value::as_str)
+}
+
+fn kind(attachment: &Value) -> &str {
+    let kind = attachment.get("type").and_then(Value::as_str);
+    kind.unwrap_or_default()
 }
 
 /// An id sent as a string or a whole number. Numbers that do not fit in 64 bits
@@ -336,7 +330,6 @@ mod tests {
                 recipient_id,
                 message_id,
                 index: 0,
-                kind: AttachmentKind::Reel,
                 url: Some("https://lookaside.fbsbx.com/x?sig=1".into()),
                 title: Some("Best chowmein".into()),
                 reel_video_id: Some("17912345678901234".into()),
@@ -346,7 +339,7 @@ mod tests {
     }
 
     #[test]
-    fn maps_attachment_types_and_keeps_positions() {
+    fn takes_reels_and_videos_and_keeps_their_positions() {
         let types = [
             "image",
             "ig_reel",
@@ -365,31 +358,23 @@ mod tests {
         ];
         let attachments: Vec<Value> = types.iter().map(|t| json!({"type": t})).collect();
         let events = parse_one(json!({"mid": "m1", "attachments": attachments}));
-        let got: Vec<(u32, AttachmentKind)> = events
+        let got: Vec<u32> = events
             .iter()
             .map(|e| match e {
                 InboundEvent::Media {
                     index,
-                    kind,
                     url: None,
                     note: None,
                     ..
-                } => (*index, *kind),
+                } => *index,
                 other => panic!("{other:?}"),
             })
             .collect();
-        use AttachmentKind::{Post, Reel, Video};
-        assert_eq!(
-            got,
-            [
-                (1, Reel),
-                (2, Reel),
-                (3, Post),
-                (4, Post),
-                (5, Post),
-                (6, Video)
-            ]
-        );
+        assert_eq!(got, [1, 2, 6]);
+        for post in ["ig_post", "post", "share"] {
+            let message = json!({"mid": "m1", "attachments": [{"type": post}]});
+            assert_eq!(parse_one(message), [], "{post}");
+        }
     }
 
     #[test]
