@@ -533,7 +533,9 @@ impl Db {
         let (deleted, purged) = self.write(|tx| {
             let ids = query_ids(tx, "SELECT id FROM reels WHERE sender_id = ?1", [sender_id])?;
             let (deleted, purged) = delete_reels(tx, &ids)?;
-            tx.execute("DELETE FROM kv WHERE key = ?1", [quota_key(sender_id)])?;
+            for key in [quota_key(sender_id), list_key(sender_id)] {
+                tx.execute("DELETE FROM kv WHERE key = ?1", [key])?;
+            }
             tx.execute("DELETE FROM people WHERE sender_id = ?1", [sender_id])?;
             // Their searches and commands too, which belong to no reel.
             Ok((deleted, purged + purge_message(tx, sender_id)?))
@@ -555,6 +557,7 @@ impl Db {
         self.write(|tx| {
             let changed = tx.execute(
                 "UPDATE reels SET transcript = ?2, summary = ?3, tags = ?4, keywords = ?5,
+                        title = ?7,
                         category = CASE WHEN category_locked THEN category ELSE ?6 END,
                         status = 'ready'
                   WHERE id = ?1",
@@ -565,6 +568,7 @@ impl Db {
                     tags,
                     keywords,
                     extraction.category.as_str(),
+                    truncate(&extraction.title, MAX_TERM),
                 ],
             )?;
             if changed == 0 {
@@ -798,7 +802,7 @@ impl Db {
         self.write(|tx| {
             // A URL that names another reel stays there: it must remain unique.
             let changed = tx.execute(
-                "UPDATE reels SET status = 'pending', needs_notify = 1, summary = '',
+                "UPDATE reels SET status = 'pending', needs_notify = 1, summary = '', title = '',
                         source_url = CASE
                             WHEN ?2 IS NULL OR EXISTS (
                                 SELECT 1 FROM reels o WHERE o.source_url = ?2 AND o.id != ?1
@@ -1107,7 +1111,7 @@ fn load_reel(conn: &Connection, id: i64) -> anyhow::Result<Option<Reel>> {
     let mut stmt = conn.prepare_cached(
         "SELECT id, sender_id, message_id, reel_video_id, source_url, caption, note,
                 transcript, summary, category, category_locked, tags, keywords,
-                thumbnail_path, video_path, status, created_at
+                thumbnail_path, video_path, status, created_at, title
            FROM reels WHERE id = ?1",
     )?;
     let reel = stmt
@@ -1121,6 +1125,7 @@ fn load_reel(conn: &Connection, id: i64) -> anyhow::Result<Option<Reel>> {
                 caption: r.get(5)?,
                 note: r.get(6)?,
                 transcript: r.get(7)?,
+                title: r.get(17)?,
                 summary: r.get(8)?,
                 category: category_column(r, 9)?,
                 category_locked: r.get(10)?,
@@ -1310,7 +1315,7 @@ fn drop_unsent_words(tx: &Transaction<'_>, id: i64) -> anyhow::Result<bool> {
         return Ok(false);
     }
     tx.execute(
-        "UPDATE reels SET note = ?2, summary = '', tags = '[]', keywords = '[]' WHERE id = ?1",
+        "UPDATE reels SET note = ?2, summary = '', title = '', tags = '[]', keywords = '[]' WHERE id = ?1",
         params![id, joined],
     )?;
     tx.execute("DELETE FROM places WHERE reel_id = ?1", [id])?;
@@ -1358,6 +1363,11 @@ fn close_job(tx: &Transaction<'_>, job_id: i64) -> anyhow::Result<Closed> {
         existed: true,
         notify,
     })
+}
+
+/// Where the ids of the list a person was sent last are kept.
+pub fn list_key(sender_id: &str) -> String {
+    format!("list:{sender_id}")
 }
 
 fn quota_key(sender_id: &str) -> String {
@@ -1552,7 +1562,7 @@ fn reindex(tx: &Transaction<'_>, reel_id: i64) -> anyhow::Result<()> {
             text::searchable(&reel.caption),
             text::searchable(&reel.note),
             text::searchable(&reel.transcript),
-            text::searchable(&reel.summary),
+            text::searchable(&format!("{}\n{}", reel.title, reel.summary)),
             text::searchable(&reel.tags.join("\n")),
             text::searchable(&reel.keywords.join("\n")),
             text::searchable(&places),

@@ -12,6 +12,8 @@ pub enum Command {
     Places(Option<String>),
     Send(i64),
     Info(i64),
+    /// By its number in the list that was sent last.
+    Pick(usize),
     Delete(i64),
     Recat(i64, Category),
     UnknownCategory(String),
@@ -73,7 +75,11 @@ pub fn parse(text: &str) -> Command {
         // Nobody needs these words, but many expect them.
         ("find" | "search", []) => Command::Usage("Type what you remember, like momos in delhi."),
         ("find" | "search", _) => {
-            Command::Search(truncate(&args.join(" "), MAX_QUERY_BYTES).to_string())
+            let words = args.join(" ");
+            match Category::parse(&words) {
+                Some(category) => Command::Category(category),
+                None => Command::Search(truncate(&words, MAX_QUERY_BYTES).to_string()),
+            }
         }
         ("recent", []) => Command::Recent,
         ("stats", []) => Command::Stats,
@@ -101,6 +107,9 @@ pub fn parse(text: &str) -> Command {
         },
         (word, []) => match Category::parse(word) {
             Some(category) => Command::Category(category),
+            None if word.len() <= 2 && word.parse::<usize>().is_ok_and(|n| n > 0) => {
+                word.parse().map_or_else(|_| search(), Command::Pick)
+            }
             None if word.starts_with('#') => parse_id(word).map_or_else(search, Command::Info),
             None => search(),
         },
@@ -128,6 +137,7 @@ mod tests {
         for text in ["/find best momos", "Search best momos", "find  best momos"] {
             assert_eq!(parse(text), search("best momos"));
         }
+        assert_eq!(parse("/find food"), Command::Category(Category::Food));
         assert_eq!(parse("hey ya song"), search("hey ya song"));
         assert_eq!(parse("stats"), Command::Stats);
         assert_eq!(parse("Web"), Command::Web);
@@ -141,6 +151,9 @@ mod tests {
         assert_eq!(parse("send #12"), Command::Send(12));
         assert_eq!(parse("/info 3"), Command::Info(3));
         assert_eq!(parse("#3"), Command::Info(3));
+        assert_eq!(parse("3"), Command::Pick(3));
+        assert_eq!(parse("10"), Command::Pick(10));
+        assert_eq!(parse("0"), search("0"));
         assert_eq!(parse("DELETE 4"), Command::Delete(4));
         assert_eq!(
             parse("recat #4 Travel"),

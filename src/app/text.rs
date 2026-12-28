@@ -34,6 +34,22 @@ pub fn ellipsize(s: &str, max_bytes: usize) -> String {
     out
 }
 
+/// The first words that fit, without a mark where it was cut.
+pub fn whole_words(s: &str, max_bytes: usize) -> String {
+    let mut out = String::new();
+    for word in s.split(' ') {
+        if out.len() + word.len() + 1 > max_bytes && !out.is_empty() {
+            break;
+        }
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        out.push_str(word);
+    }
+    let end = |c: char| matches!(c, ',' | '.' | ':' | ';' | '-');
+    truncate(&out, max_bytes).trim_end_matches(end).to_string()
+}
+
 /// Replaces URL queries, fragments and token parameters, which carry credentials.
 pub fn redact_queries(s: &str) -> String {
     let mut out = String::with_capacity(s.len());

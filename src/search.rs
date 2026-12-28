@@ -666,6 +666,7 @@ mod tests {
             };
             let extraction = Extraction {
                 category,
+                title: String::new(),
                 summary: String::new(),
                 tags: tags.iter().map(|t| t.to_string()).collect(),
                 keywords: Vec::new(),

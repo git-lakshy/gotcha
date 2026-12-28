@@ -38,6 +38,7 @@ pub fn build_extractor(
     })
 }
 
+const MAX_TITLE: usize = 60;
 const MAX_SUMMARY: usize = 600;
 const MAX_TAGS: usize = 20;
 const MAX_TAG: usize = 60;
@@ -114,6 +115,9 @@ pub fn sanitize(extraction: Extraction) -> Extraction {
         .collect();
     Extraction {
         category: extraction.category,
+        title: clean(&extraction.title, MAX_TITLE)
+            .trim_end_matches('.')
+            .to_string(),
         summary: clean(&extraction.summary, MAX_SUMMARY),
         tags: clean_words(extraction.tags, MAX_TAGS, MAX_TAG),
         keywords: clean_words(extraction.keywords, MAX_KEYWORDS, MAX_KEYWORD),
@@ -140,6 +144,7 @@ mod tests {
         tags.extend((0..100).map(|i| format!("t{i}")));
         let out = sanitize(Extraction {
             category: Category::Food,
+            title: String::new(),
             summary: format!("line\none\u{202e}\t {}", "मोमो ".repeat(500)),
             tags,
             keywords: vec!["x".repeat(1000), "Chow  Mein".into(), "#".into()],
@@ -164,6 +169,7 @@ mod tests {
     fn duplicate_and_empty_places_are_dropped() {
         let out = sanitize(Extraction {
             category: Category::Other,
+            title: String::new(),
             summary: String::new(),
             tags: vec![],
             keywords: vec![],

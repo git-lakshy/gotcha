@@ -6,11 +6,11 @@
 use std::{collections::HashSet, path::Path, time::Duration};
 
 use crate::{
-    db::{Db, InsertOutcome, Joined},
+    db::{Db, InsertOutcome, Joined, list_key},
     instagram::{InboundEvent, only_senders, parse_events},
     media,
     search::SearchQuery,
-    types::{NewReel, Reel, ReelStatus, now, truncate},
+    types::{Category, NewReel, Reel, ReelStatus, now, truncate},
 };
 
 use super::{
@@ -434,7 +434,8 @@ fn run_command(app: &App, sender: &str, command: Command) -> anyhow::Result<Vec<
             if reels.is_empty() {
                 replies::WELCOME.to_string()
             } else {
-                replies::list("Latest:", &reels)
+                let header = replies::count_line(db.stats()?.total, "", &reels, now());
+                return show(app, sender, &header, &reels);
             }
         }
         Command::Stats => replies::stats(&db.stats()?),
@@ -448,11 +449,19 @@ fn run_command(app: &App, sender: &str, command: Command) -> anyhow::Result<Vec<
                 |(base, token)| replies::web_link(base, &token),
             ),
         Command::Category(category) => {
-            let reels = db.by_category(category, replies::MAX_RESULTS as u32 + 1)?;
+            let reels = db.by_category(category, replies::MAX_RESULTS as u32)?;
             if reels.is_empty() {
                 format!("Nothing in {} yet.", category.label())
             } else {
-                replies::list(&format!("{}:", category.label()), &reels)
+                let counts = db.stats()?.by_category;
+                let total = counts.iter().find(|(c, _)| *c == category);
+                let place = match category {
+                    Category::Missed => " that I couldn't place".to_string(),
+                    category => format!(" in {}", category.label()),
+                };
+                let total = total.map_or(reels.len() as u64, |(_, n)| *n);
+                let header = replies::count_line(total, &place, &reels, now());
+                return show(app, sender, &header, &reels);
             }
         }
         Command::Places(None) => replies::places(&reels_with_places(db)?),
@@ -460,15 +469,32 @@ fn run_command(app: &App, sender: &str, command: Command) -> anyhow::Result<Vec<
             let reels = db.by_place(&city, replies::MAX_RESULTS as u32 + 1)?;
             if reels.is_empty() {
                 // "places waterfall" is more likely a search than a town.
-                search(db, &format!("places {city}"))?
+                return search(app, sender, &format!("places {city}"));
             } else {
-                replies::list(&format!("In {}:", reply_line(&city, 60)), &reels)
+                let header = found_header(&city, &reels);
+                return show(app, sender, &header, &reels);
             }
         }
-        Command::Search(query) => search(db, &query)?,
-        Command::Info(id) => db
-            .get_reel(id)?
-            .map_or_else(|| no_reel(id), |r| replies::info(&r, now())),
+        Command::Search(query) => return search(app, sender, &query),
+        Command::Info(id) => match db.get_reel(id)? {
+            None => no_reel(id),
+            Some(reel) => return Ok(whole(app, sender, &reel)),
+        },
+        Command::Pick(number) => {
+            let list = app.db.kv_get(&list_key(sender))?.unwrap_or_default();
+            let id = list.split(',').nth(number.saturating_sub(1));
+            match id.and_then(|id| id.parse().ok()) {
+                None if list.is_empty() => return search(app, sender, &number.to_string()),
+                None => format!(
+                    "The last list has {} reels. Send a number from it.",
+                    list.split(',').count()
+                ),
+                Some(id) => match db.get_reel(id)? {
+                    None => "That one is deleted.".to_string(),
+                    Some(reel) => return Ok(whole(app, sender, &reel)),
+                },
+            }
+        }
         Command::Forget(false) => replies::forget_check(db.stats()?.total),
         Command::Forget(true) => {
             let deleted = app.db.forget(sender)?;
@@ -526,7 +552,8 @@ fn reels_with_places(db: &Db) -> anyhow::Result<Vec<Reel>> {
     Ok(found)
 }
 
-fn search(db: &Db, query: &str) -> anyhow::Result<String> {
+fn search(app: &App, sender: &str, query: &str) -> anyhow::Result<Vec<Outgoing>> {
+    let db = &app.db.library(sender);
     let query = truncate(query, commands::MAX_QUERY_BYTES);
     let reels = db.search(
         &SearchQuery {
@@ -535,16 +562,53 @@ fn search(db: &Db, query: &str) -> anyhow::Result<String> {
         },
         replies::MAX_RESULTS as u32 + 1,
     )?;
-    Ok(if reels.is_empty() && db.recent(1, 0)?.is_empty() {
+    if !reels.is_empty() {
+        return show(app, sender, &found_header(query, &reels), &reels);
+    }
+    let reply = if db.recent(1, 0)?.is_empty() {
         replies::WELCOME.to_string()
-    } else if reels.is_empty() {
+    } else {
         format!(
             "Nothing saved matches \"{}\". Try fewer words, or type recent.",
             reply_line(query, 60)
         )
-    } else {
-        replies::list("", &reels)
-    })
+    };
+    Ok(vec![text_to(sender, reply)])
+}
+
+/// `reels` may hold one more than is shown.
+fn found_header(query: &str, reels: &[Reel]) -> String {
+    let shown = reels.len().min(replies::MAX_RESULTS);
+    replies::found_line(query, shown, reels.len() > shown)
+}
+
+/// A list, remembered so that a number picks from it. After a short one the links
+/// follow, each alone, because that is when Instagram shows what they lead to.
+fn show(app: &App, sender: &str, header: &str, reels: &[Reel]) -> anyhow::Result<Vec<Outgoing>> {
+    let shown = reels.get(..replies::MAX_RESULTS).unwrap_or(reels);
+    let ids: Vec<String> = shown.iter().map(|r| r.id.to_string()).collect();
+    app.db.kv_set(&list_key(sender), &ids.join(","))?;
+    let mut out = vec![text_to(sender, replies::list(header, shown))];
+    if shown.len() <= replies::LINKED_RESULTS {
+        out.extend(shown.iter().filter_map(|r| link_to(sender, r)));
+    }
+    Ok(out)
+}
+
+fn link_to(sender: &str, reel: &Reel) -> Option<Outgoing> {
+    let link = reel.source_url.as_deref().and_then(links::lasting)?;
+    Some(text_to(sender, link))
+}
+
+/// What is known about a reel, then the reel.
+fn whole(app: &App, sender: &str, reel: &Reel) -> Vec<Outgoing> {
+    let mut out = vec![text_to(sender, replies::info(reel, now()))];
+    match send_reel(app, sender, reel) {
+        // It would say everything a second time.
+        Outgoing::Text { .. } if link_to(sender, reel).is_none() => {}
+        reel => out.push(reel),
+    }
+    out
 }
 
 /// The best way to give a reel back: its page, else the stored video.

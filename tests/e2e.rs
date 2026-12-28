@@ -398,7 +398,7 @@ async fn share_search_send_and_unsend() {
 
     let said = h.work().await;
     assert_eq!(said.len(), 1, "{said:?}");
-    assert!(said[0].starts_with("Filed #1 "), "{said:?}");
+    assert!(said[0].contains("\nFiled in "), "{said:?}");
     let stored = h.app.db.get_reel(1).unwrap().unwrap();
     assert_eq!(stored.status, ReelStatus::Ready);
     assert_eq!(stored.video_path.as_deref(), Some("media/1.mp4"));
@@ -420,7 +420,8 @@ async fn share_search_send_and_unsend() {
     );
 
     let found = h.say("m3", "chowmein").await;
-    assert!(found[0].contains("#1 "), "{found:?}");
+    assert_eq!(found.len(), 1, "it has no lasting link: {found:?}");
+    assert!(found[0].contains("\n1. "), "{found:?}");
     assert!(!found[0].contains("fbsbx"), "temporary links are not shown");
     assert!(h.say("m4", "zebra crossing").await[0].starts_with("Nothing saved matches"));
 
@@ -748,12 +749,12 @@ async fn an_unreadable_video_is_filed_from_its_caption() {
     h.deliver(OWNER, reel("m1", "1", "gulab jamun recipe"))
         .await;
     let said = h.work().await;
-    assert!(said[0].contains("from the text only"), "{said:?}");
+    assert!(said[0].contains("from its words only"), "{said:?}");
     assert_eq!(
         h.app.db.get_reel(1).unwrap().unwrap().status,
         ReelStatus::Ready
     );
-    assert!(h.say("s1", "jamun").await[0].contains("#1 "));
+    assert!(h.say("s1", "jamun").await[0].contains("\n1. "));
 
     // With no words at all there is nothing to file.
     h.deliver(OWNER, reel("m2", "2", "")).await;
@@ -828,7 +829,7 @@ async fn keyword_rules_stand_in_for_a_failing_model() {
     let h = harness_with(|_| {}, |_| Arc::new(Refused));
     h.deliver(OWNER, reel("m1", "1", "street chowmein")).await;
     let said = h.work().await;
-    assert!(said[0].starts_with("Filed #1 "), "{said:?}");
+    assert!(said[0].contains("\nFiled in "), "{said:?}");
     assert_eq!(
         h.app.db.get_reel(1).unwrap().unwrap().status,
         ReelStatus::Ready
@@ -926,7 +927,7 @@ async fn a_picture_post_is_filed_but_not_sent_as_video() {
         "url": "https://lookaside.fbsbx.com/ig_messaging_cdn/?asset_id=9",
     }}]});
     assert_eq!(h.deliver(OWNER, message).await, ["Saved #1, processing."]);
-    assert!(h.work().await[0].starts_with("Filed #1 "));
+    assert!(h.work().await[0].contains("\nFiled in "));
     let stored = h.app.db.get_reel(1).unwrap().unwrap();
     assert_eq!(stored.video_path.as_deref(), Some("media/1.jpg"));
     assert_eq!(stored.thumbnail_path.as_deref(), Some("thumbs/1.jpg"));
@@ -994,11 +995,11 @@ async fn speech_is_searchable_and_its_loss_is_not_fatal() {
     );
     h.deliver(OWNER, reel("m1", "1", "dessert")).await;
     h.work().await;
-    assert!(h.say("s1", "saffron").await[0].contains("#1 "));
+    assert!(h.say("s1", "saffron").await[0].contains("\n1. "));
 
     let h = build_harness(|_| {}, |e| e, Arc::new(Hears(None)));
     h.deliver(OWNER, reel("m1", "1", "dessert")).await;
-    assert!(h.work().await[0].starts_with("Filed #1 "));
+    assert!(h.work().await[0].contains("\nFiled in "));
     assert_eq!(
         h.app.db.get_reel(1).unwrap().unwrap().status,
         ReelStatus::Ready
@@ -1039,6 +1040,7 @@ async fn places_are_located_and_mapped() {
     };
     let extraction = Extraction {
         category: Category::Travel,
+        title: String::new(),
         summary: "A walk".into(),
         tags: vec![],
         keywords: vec![],
@@ -1085,7 +1087,7 @@ async fn places_are_located_and_mapped() {
         "{kml}"
     );
     assert!(h.say("p1", "places").await[0].contains("Jama <Masjid>, Delhi"));
-    assert!(h.say("p2", "places delhi").await[0].contains("#1 travel"));
+    assert!(h.say("p2", "places delhi").await[0].contains("\n1. "));
 }
 
 #[derive(Default)]
@@ -1200,10 +1202,10 @@ fn command_line_adds_and_finds_a_local_video() {
         "--note",
         "near metro",
     ]);
-    assert!(added.contains("#1 "), "{added}");
+    assert!(added.contains(", #1"), "{added}");
     assert!(run(&["add", "clip.mp4"]).contains("already added as #1"));
-    assert!(run(&["search", "chowmein"]).contains("#1 "));
-    assert!(run(&["list"]).contains("#1 "));
+    assert!(run(&["search", "chowmein"]).contains(", #1"));
+    assert!(run(&["list"]).contains(", #1"));
     assert!(run(&["show", "1"]).contains("\"status\": \"ready\""));
     assert!(run(&["delete", "1"]).contains("deleted #1"));
     assert!(!dir.path().join("data/media/1.mp4").exists());
@@ -1310,6 +1312,7 @@ async fn s1_deleting_forgets_the_cached_places() {
     let save = |id: i64, places: Vec<ExtractedPlace>| {
         let extraction = Extraction {
             category: Category::Food,
+            title: String::new(),
             summary: "x".into(),
             tags: vec![],
             keywords: vec![],
@@ -1505,7 +1508,7 @@ async fn b1_words_sent_with_a_saved_link_are_added() {
     assert_eq!(h.get(1).note, "best momos majnu ka tila");
     assert_eq!(h.get(1).status, ReelStatus::Ready);
     assert_eq!(h.get(1).category, Category::Food, "processed again");
-    assert!(h.say("s1", "momos").await[0].contains("#1 "));
+    assert!(h.say("s1", "momos").await[0].contains("\n1. "));
 
     let said = h
         .say("m3", &format!("Best  MOMOS majnu ka tila {link}"))
@@ -1538,7 +1541,7 @@ async fn b1_words_sent_with_a_reshared_reel_are_added() {
     let stored = h.get(1);
     assert_eq!(stored.note, "sharma ji ka dhaba jaipur");
     assert_eq!(stored.caption, "weekend thali");
-    assert!(h.say("s1", "dhaba").await[0].contains("#1 "));
+    assert!(h.say("s1", "dhaba").await[0].contains("\n1. "));
 }
 
 #[tokio::test]
@@ -1565,6 +1568,7 @@ async fn b2_the_filed_reply_survives_a_crash_after_saving() {
     h.app.db.claim_job(now(), 4200).unwrap().unwrap();
     let extraction = Extraction {
         category: Category::Food,
+        title: String::new(),
         summary: "Best chowmein".into(),
         tags: vec![],
         keywords: vec![],
@@ -1574,7 +1578,7 @@ async fn b2_the_filed_reply_survives_a_crash_after_saving() {
     h.app.db.release_jobs().unwrap();
     let said = h.work().await;
     assert_eq!(said.len(), 1, "{said:?}");
-    assert!(said[0].starts_with("Filed #1 "), "{said:?}");
+    assert!(said[0].contains("\nFiled in "), "{said:?}");
     // Once only.
     h.app.db.requeue(1).unwrap();
     assert!(h.work().await.is_empty());
@@ -1630,7 +1634,7 @@ async fn b5_media_on_an_unlisted_host_is_reported() {
     };
     h.deliver(OWNER, message("m1", "9", "nice momos")).await;
     let said = h.work().await;
-    assert!(said[0].contains("couldn't read the video"), "{said:?}");
+    assert!(said[0].contains("couldn't watch the video"), "{said:?}");
     assert!(h.fetcher.urls.lock().unwrap().is_empty());
 
     h.deliver(OWNER, message("m2", "10", "")).await;
@@ -1646,8 +1650,8 @@ async fn b9_a_latin_dish_name_finds_a_devanagari_caption() {
     let h = harness();
     h.deliver(OWNER, reel("m1", "1", "दिल्ली के मशहूर मोमो")).await;
     h.work().await;
-    assert!(h.say("s1", "momos").await[0].contains("#1 "));
-    assert!(h.say("s2", "delhi ke momos").await[0].contains("#1 "));
+    assert!(h.say("s1", "momos").await[0].contains("\n1. "));
+    assert!(h.say("s2", "delhi ke momos").await[0].contains("\n1. "));
 }
 
 #[tokio::test]
@@ -1899,6 +1903,7 @@ async fn s1_nothing_of_a_deleted_reel_is_left_in_the_database_files() {
     h.deliver(OWNER, reel("m1", "1", "ZZCAPTIONWORD")).await;
     let extraction = Extraction {
         category: Category::Food,
+        title: String::new(),
         summary: "ZZSUMMARYWORD".into(),
         tags: vec!["zztagword".into()],
         keywords: vec![],
@@ -2100,9 +2105,11 @@ async fn each_sender_has_a_library_of_their_own() {
     ] {
         let said = ask(mid, text).await;
         assert!(
-            said.contains("#2") && !said.contains("#1"),
+            !said.contains("#1") && !said.contains("\n2. "),
             "{text}: {said}"
         );
+        let listed = h.app.db.kv_get(&format!("list:{OTHER}")).unwrap();
+        assert_eq!(listed.as_deref(), Some("2"), "{text}: {said}");
     }
     assert!(ask("b1", "stats").await.starts_with("1 "));
     for (mid, text) in [("c1", "info 1"), ("c2", "send 1"), ("c3", "delete 1")] {
@@ -2240,6 +2247,7 @@ impl Extractor for Looks {
             .push((input.frames.len(), input.caption.into()));
         Ok(Extraction {
             category: self.answer,
+            title: String::new(),
             summary: format!("seen in {} frames", input.frames.len()),
             tags: vec!["waterfall".into()],
             keywords: vec![],
@@ -2267,8 +2275,8 @@ async fn a_pasted_link_is_opened_and_its_video_watched() {
     let link = "https://www.instagram.com/reel/AbC123/";
     assert_eq!(h.say("m1", link).await, ["Saved #1, processing."]);
     let said = h.work().await;
-    assert!(said[0].starts_with("Filed #1 travel"), "{said:?}");
-    assert!(!said[0].contains("from the text only"), "{said:?}");
+    assert!(said[0].contains("\nFiled in travel"), "{said:?}");
+    assert!(!said[0].contains("from its words only"), "{said:?}");
     assert_eq!(*h.opener.links.lock().unwrap(), [link]);
     let seen = eyes.seen.lock().unwrap().clone();
     assert!(seen[0].0 > 1, "several frames were looked at: {seen:?}");
@@ -2281,7 +2289,7 @@ async fn a_pasted_link_is_opened_and_its_video_watched() {
     assert_eq!(stored.video_path, None);
     assert!(!h.data("media/1.mp4").exists());
     assert_eq!(h.say("m2", "send 1").await, [link]);
-    assert!(h.say("m3", "gokarna").await[0].contains("#1 "));
+    assert!(h.say("m3", "gokarna").await[0].contains("\n1. "));
 
     // Deleted since: what was seen in the video is not forgotten.
     h.say("m4", &format!("go in october {link}")).await;
@@ -2321,11 +2329,11 @@ async fn what_cannot_be_placed_is_missed_until_it_is_moved() {
 
     let list = h.say("a1", "missed this").await;
     assert!(
-        list[0].starts_with("missed this:") && list[0].contains("#1 ") && list[0].contains("#2 "),
+        list[0].starts_with("2 saved that I couldn't place") && list[0].contains("\n2. "),
         "{list:?}"
     );
     assert_eq!(h.say("a2", "recat 2 food").await, ["#2 is now food."]);
-    assert!(!h.say("a3", "missed").await[0].contains("#2 "));
+    assert!(!h.say("a3", "missed").await[0].contains("\n2. "));
 }
 
 #[tokio::test]
@@ -2394,6 +2402,7 @@ impl Extractor for UsedUp {
         if *left == 0 {
             return Ok(Extraction {
                 category: Category::Food,
+                title: String::new(),
                 summary: "seen the next day".into(),
                 tags: vec![],
                 keywords: vec![],
@@ -2425,7 +2434,7 @@ async fn a_used_up_allowance_puts_reels_off_instead_of_guessing() {
         assert_eq!(h.get(1).status, ReelStatus::Pending);
     }
     let said = h.work().await;
-    assert!(said[0].starts_with("Filed #1 "), "{said:?}");
+    assert!(said[0].contains("\nFiled in "), "{said:?}");
     assert_eq!(h.get(1).summary, "seen the next day");
     assert_eq!(h.fetcher.urls.lock().unwrap().len(), 1, "downloaded once");
 }
@@ -2449,6 +2458,7 @@ impl Extractor for Model {
             Some(error) => Err(error),
             None => Ok(Extraction {
                 category: Category::Food,
+                title: String::new(),
                 summary: format!("seen by {}", self.name),
                 tags: vec![],
                 keywords: vec![],
@@ -2499,7 +2509,7 @@ async fn a_used_up_model_is_left_alone_while_the_other_works() {
     }
     let said = h.work().await;
     assert_eq!(said.len(), 3, "{said:?}");
-    assert!(said.iter().all(|s| s.starts_with("Filed #")), "{said:?}");
+    assert!(said.iter().all(|s| s.contains("\nFiled in ")), "{said:?}");
     assert_eq!(h.get(3).summary, "seen by b");
     assert_eq!(*asked.lock().unwrap(), ["a", "b", "b", "b"]);
 }
@@ -2521,7 +2531,7 @@ async fn a_model_that_fails_is_covered_at_once() {
     let (h, _) = two_models(down, || None, None);
     h.deliver(OWNER, reel("m1", "1", "momos")).await;
     let said = h.work().await;
-    assert!(said[0].starts_with("Filed #1 food"), "{said:?}");
+    assert!(said[0].contains("\nFiled in food"), "{said:?}");
     assert_eq!(h.get(1).summary, "seen by b");
 }
 
@@ -2634,14 +2644,14 @@ async fn a_stranger_joins_by_writing_until_there_is_no_room() {
     let said = say(from("777", "a2", None, Some("best momos in delhi"))).await;
     assert!(said[0].starts_with("Saved #1, processing."), "{said:?}");
     let filed = h.work().await;
-    assert!(filed[0].starts_with("Filed #1 food"), "{filed:?}");
+    assert!(filed[0].contains("\nFiled in food"), "{filed:?}");
     for (id, words) in [
         ("a3", "momos"),
         ("a4", "/find momos"),
         ("a5", "search momos"),
     ] {
         let said = say(from("777", id, Some(words), None)).await;
-        assert!(said[0].contains("#1 food"), "{words}: {said:?}");
+        assert!(said[0].contains("\n1. "), "{words}: {said:?}");
     }
     assert_eq!(say(from("777", "a6", Some("hi"), None)).await.len(), 1);
 
@@ -2749,7 +2759,7 @@ async fn messages_are_asked_for_without_a_public_address() {
     let all = || vec![find.clone(), reel.clone(), old.clone()];
     let (said, _) = show("2026-01-01T11:00:10.000Z", all()).await;
     assert_eq!(said.len(), 1, "{said:?}");
-    assert!(said[0].contains("#1 food"), "{said:?}");
+    assert!(said[0].contains("\n1. "), "{said:?}");
     // Nothing changed, so the messages are not read.
     assert_eq!(show("2026-01-01T11:00:10.000Z", all()).await, (vec![], 1));
     // Taken back.
@@ -2757,4 +2767,48 @@ async fn messages_are_asked_for_without_a_public_address() {
     gone[1]["isDeleted"] = json!(true);
     show("2026-01-01T11:05:00.000Z", gone).await;
     assert_eq!(h.total(), 0);
+}
+
+#[tokio::test]
+async fn a_long_list_is_picked_from_and_a_short_one_brings_its_links() {
+    let h = harness();
+    let link = |i: usize| format!("https://www.instagram.com/reel/R{i}/");
+    for i in 1..=4 {
+        h.say(&format!("m{i}"), &format!("momos stall {i} {}", link(i)))
+            .await;
+    }
+    h.work().await;
+
+    // Newest first. Too many to send every link, so none is sent.
+    let said = h.say("a1", "/find food").await;
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(
+        said[0].starts_with("4 saved in food, newest today\n\n1. "),
+        "{said:?}"
+    );
+    assert!(
+        said[0].contains("\n4. ") && !said[0].contains("http"),
+        "{said:?}"
+    );
+    assert!(said[0].ends_with("Send a number to see it."), "{said:?}");
+
+    // What it is, then the link alone, which Instagram turns into a preview.
+    let said = h.say("a2", "2").await;
+    assert_eq!(said.len(), 2, "{said:?}");
+    assert!(said[0].contains("food, saved today, #3"), "{said:?}");
+    assert_eq!(said[1], link(3));
+    let said = h.say("a3", "9").await;
+    assert_eq!(said, ["The last list has 4 reels. Send a number from it."]);
+
+    let said = h.say("a4", "stall 1").await;
+    assert!(said.len() <= 5, "{said:?}");
+    h.say("a5", "delete 1").await;
+    let said = h.say("a6", "food").await;
+    assert_eq!(said[1..], [link(4), link(3), link(2)], "{said:?}");
+    h.say("a7", "delete 4").await;
+    assert_eq!(h.say("a8", "1").await, ["That one is deleted."]);
+
+    // The list goes with everything else.
+    h.say("a9", "forget me yes").await;
+    assert_eq!(h.app.db.kv_get(&format!("list:{OWNER}")).unwrap(), None);
 }

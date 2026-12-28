@@ -118,8 +118,10 @@ INSERT INTO people (sender_id, joined_at)
     SELECT sender_id, MIN(created_at) FROM reels WHERE sender_id != 'cli' GROUP BY sender_id;
 ";
 
+const V6: &str = "ALTER TABLE reels ADD COLUMN title TEXT NOT NULL DEFAULT '';";
+
 /// Append only; never edit a released entry.
-const MIGRATIONS: &[&str] = &[V1, V2, V3, V4, V5];
+const MIGRATIONS: &[&str] = &[V1, V2, V3, V4, V5, V6];
 
 pub(super) fn migrate(conn: &mut Connection) -> anyhow::Result<()> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;

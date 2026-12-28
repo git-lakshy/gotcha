@@ -86,6 +86,8 @@ pub struct Reel {
     pub caption: String,
     pub note: String,
     pub transcript: String,
+    /// What it is in a few words. Empty for reels from before there were titles.
+    pub title: String,
     pub summary: String,
     pub category: Category,
     /// Set when the user chose the category; processing must not overwrite it.
@@ -115,6 +117,8 @@ pub struct NewReel {
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Extraction {
     pub category: Category,
+    /// What it is in a few words.
+    pub title: String,
     pub summary: String,
     pub tags: Vec<String>,
     pub keywords: Vec<String>,

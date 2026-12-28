@@ -43,6 +43,9 @@ sights, stays), shopping (products, clothes, shops, deals), fitness (exercise, h
 music, dance, films, games, sport), other (its subject is clear but none of these fit), or missed \
 (the frames, caption, note and transcript together do not show what it is about). Use missed only \
 when you cannot tell; do not guess.
+- title: what it is in two to six words, the way a friend would name it, such as \"Crispy chilli \
+garlic chicken\", \"Three small PC games\" or \"Street food in Kyoto\". Name the thing itself, never \"a \
+person\", \"a guide\" or \"a video\", and use no full stop.
 - summary: one or two sentences in English saying what the reel shows, with the names that matter. \
 Describe the reel, never yourself or this task; for a missed one, say what little can be seen.
 - tags: 3 to 10 specific lowercase tags, such as \"chowmein\" or \"waterfall\" rather than \"food\" \
@@ -60,12 +63,13 @@ pub fn output_schema() -> Value {
     json!({
         "type": "object",
         "additionalProperties": false,
-        "required": ["category", "summary", "tags", "keywords", "places"],
+        "required": ["category", "title", "summary", "tags", "keywords", "places"],
         "properties": {
             "category": {
                 "type": "string",
                 "enum": Category::ALL.map(Category::as_str),
             },
+            "title": {"type": "string"},
             "summary": {"type": "string"},
             "tags": strings,
             "keywords": strings,
@@ -123,6 +127,8 @@ pub fn reel_data(input: ExtractionInput<'_>) -> String {
 #[derive(serde::Deserialize)]
 struct Answer {
     category: String,
+    #[serde(default)]
+    title: String,
     summary: String,
     tags: Vec<String>,
     keywords: Vec<String>,
@@ -140,6 +146,7 @@ pub fn parse(reply: &str) -> Result<Extraction, StageError> {
     })?;
     Ok(sanitize(Extraction {
         category: Category::parse(&answer.category).unwrap_or(Category::Missed),
+        title: answer.title,
         summary: answer.summary,
         tags: answer.tags,
         keywords: answer.keywords,
