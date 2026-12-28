@@ -243,7 +243,13 @@ fn age(created_at: i64, now: i64) -> String {
 
 /// Everything worth knowing about one reel, without its link.
 pub fn info(reel: &Reel, now: i64) -> String {
-    let mut out = format!("{}\n{}", title(reel), details(reel, now));
+    let out = format!("{}\n{}{}", title(reel), details(reel, now), about(reel));
+    ellipsize(&out, MAX_REPLY_BYTES)
+}
+
+/// What is in a reel, below its name: summary, places and the person's own note.
+fn about(reel: &Reel) -> String {
+    let mut out = String::new();
     let summary = reply_line(&reel.summary, 300);
     // Without a title of its own, a short summary has just been said.
     if !summary.is_empty() && summary != title(reel) {
@@ -259,7 +265,7 @@ pub fn info(reel: &Reel, now: i64) -> String {
     if !reel.note.trim().is_empty() {
         out.push_str(&format!("\n\nYour note: {}", reply_line(&reel.note, 100)));
     }
-    ellipsize(&out, MAX_REPLY_BYTES)
+    out
 }
 
 pub fn stats(stats: &Stats) -> String {
@@ -308,10 +314,11 @@ pub fn processed(reel: &Reel, caption_only: bool, first: bool) -> String {
         );
     }
     let mut out = format!(
-        "Saved: {}\nFiled in {}, #{}",
+        "Saved: {}\nFiled in {}, #{}{}",
         title(reel),
         reel.category.label(),
-        reel.id
+        reel.id,
+        about(reel)
     );
     if caption_only {
         out.push_str("\n\nI couldn't watch the video, so this is from its words only.");
@@ -426,6 +433,20 @@ mod tests {
             info(&named, 86_400),
             "Hakka noodles\nfood, saved yesterday, #3\n\nA person cooks noodles."
         );
+    }
+
+    #[test]
+    fn one_message_says_all_about_a_saved_reel() {
+        let mut saved = reel(8, "A cook fills a tin with cookies.", None);
+        saved.title = "Cookie tin".into();
+        saved.note = "for mum".into();
+        saved.places[0].name = "Blinkit".into();
+        assert_eq!(
+            processed(&saved, false, false),
+            "Saved: Cookie tin\nFiled in food, #8\n\nA cook fills a tin with cookies.\n\n\
+             Places: Blinkit\n\nYour note: for mum"
+        );
+        assert!(processed(&saved, false, true).contains("\n\nTo get it back, type find"));
     }
 
     #[test]
