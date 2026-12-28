@@ -274,6 +274,17 @@ impl Zernio {
         })
     }
 
+    /// A new one each time, also after a restart.
+    fn repeat_key(&self) -> String {
+        static COUNT: AtomicU64 = AtomicU64::new(0);
+        let mut hash = Sha256::new();
+        hash.update(self.key.expose());
+        hash.update(now().to_le_bytes());
+        hash.update(std::process::id().to_le_bytes());
+        hash.update(COUNT.fetch_add(1, Ordering::Relaxed).to_le_bytes());
+        hex::encode(hash.finalize())
+    }
+
     async fn call(
         &self,
         method: Method,
@@ -281,14 +292,7 @@ impl Zernio {
         body: Option<&Value>,
     ) -> Result<Value, StageError> {
         // The same for every attempt, so that a message which did arrive is not sent twice.
-        static COUNT: AtomicU64 = AtomicU64::new(0);
-        let mut hash = Sha256::new();
-        hash.update(self.key.expose());
-        hash.update(now().to_le_bytes());
-        hash.update(std::process::id().to_le_bytes());
-        hash.update(COUNT.fetch_add(1, Ordering::Relaxed).to_le_bytes());
-        hash.update(body.map(Value::to_string).unwrap_or_default());
-        let repeat_key = hex::encode(hash.finalize());
+        let repeat_key = self.repeat_key();
 
         let mut pauses = RETRIES.iter();
         loop {
@@ -497,6 +501,7 @@ impl Messenger for Zernio {
             .http
             .post(format!("{}/media/uploads", self.base))
             .bearer_auth(self.key.expose())
+            .header("idempotency-key", self.repeat_key())
             .header(
                 "content-type",
                 format!("multipart/form-data; boundary={EDGE}"),
@@ -721,6 +726,8 @@ mod tests {
             assert_eq!(url.as_deref(), Some("https://media.example/1.jpg"));
         }
         let sent = server.received_requests().await.unwrap().remove(0);
+        // Zernio refuses an upload without it.
+        assert!(sent.headers.contains_key("idempotency-key"));
         let edge = sent.headers["content-type"].to_str().unwrap();
         let edge = edge.strip_prefix("multipart/form-data; boundary=").unwrap();
         let body = String::from_utf8_lossy(&sent.body).into_owned();

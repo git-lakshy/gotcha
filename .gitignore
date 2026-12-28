@@ -8,6 +8,7 @@
 *.md
 *.MD
 *.markdown
+/pipeline/
 
 # Saved reels, the waitlist and everything else people give the bot
 *.db
