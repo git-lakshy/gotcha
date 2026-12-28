@@ -5,7 +5,11 @@
 //! behind this file is the same for both.
 
 use std::{
-    sync::atomic::{AtomicU64, Ordering},
+    collections::HashMap,
+    sync::{
+        Mutex, PoisonError,
+        atomic::{AtomicU64, Ordering},
+    },
     time::Duration,
 };
 
@@ -30,6 +34,9 @@ const RETRIES: [Duration; 2] = [Duration::from_secs(1), Duration::from_secs(4)];
 /// How far the clocks may differ, and how long a copied delivery stays good.
 const MAX_AGE_SECS: i64 = 300;
 const WEBHOOK_NAME: &str = "gotcha";
+/// Zernio keeps an upload for 7 days.
+const HOSTED_SECS: i64 = 6 * 86_400;
+const MAX_HOSTED: usize = 2000;
 const EVENTS: [&str; 2] = ["message.received", "message.deleted"];
 
 pub struct Zernio {
@@ -37,6 +44,8 @@ pub struct Zernio {
     base: String,
     key: Secret,
     account: Option<String>,
+    /// Pictures uploaded lately by name: address and when.
+    hosted: Mutex<HashMap<String, (String, i64)>>,
 }
 
 /// Signs deliveries. Made from the API key, so that there is one secret to keep.
@@ -123,6 +132,7 @@ fn attachment(value: &Value) -> Value {
         "url": first(&["/payload/url", "/url"]),
         "title": first(&["/payload/title", "/title"]),
         "reel_video_id": value.pointer("/payload/reel_video_id"),
+        "ig_post_media_id": value.pointer("/payload/ig_post_media_id"),
     }})
 }
 
@@ -212,6 +222,7 @@ impl Zernio {
             base: config.base_url.clone(),
             key: config.api_key.clone(),
             account: config.account_id.clone(),
+            hosted: Mutex::default(),
         })
     }
 
@@ -439,8 +450,10 @@ impl Messenger for Zernio {
             let mut element = json!({
                 "title": card.title,
                 "subtitle": card.subtitle,
-                "buttons": [{"type": "url", "title": "Watch", "url": card.link}],
             });
+            if let Some(link) = &card.link {
+                element["buttons"] = json!([{"type": "url", "title": card.action, "url": link}]);
+            }
             if let Some(picture) = &card.picture {
                 element["imageUrl"] = json!(picture);
             }
@@ -452,6 +465,59 @@ impl Messenger for Zernio {
             message["quickReplies"] = json!([{"title": "Show more", "payload": "more"}]);
         }
         self.send(recipient_id, message).await
+    }
+
+    async fn shared_file(&self, sender: &str, message: &str, index: u32) -> Option<String> {
+        if !is_plain(sender) || !is_plain(message) {
+            return None;
+        }
+        let path = format!("/conversations/{sender}/messages/{message}/attachments/{index}");
+        let found = self.once(Method::GET, &path, None, "").await.ok()?;
+        let url = text(&found, "/url");
+        (!url.is_empty()).then(|| url.to_string())
+    }
+
+    async fn host_picture(&self, name: &str, jpeg: Vec<u8>) -> Option<String> {
+        let hosted = || self.hosted.lock().unwrap_or_else(PoisonError::into_inner);
+        let known = hosted().get(name).cloned();
+        if let Some((url, at)) = known
+            && now() - at < HOSTED_SECS
+        {
+            return Some(url);
+        }
+        const EDGE: &str = "gotcha-picture-edge";
+        let mut body = format!(
+            "--{EDGE}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"cover.jpg\"\r\n\
+             Content-Type: image/jpeg\r\n\r\n"
+        )
+        .into_bytes();
+        body.extend(jpeg);
+        body.extend(format!("\r\n--{EDGE}--\r\n").bytes());
+        let answer = self
+            .http
+            .post(format!("{}/media/uploads", self.base))
+            .bearer_auth(self.key.expose())
+            .header(
+                "content-type",
+                format!("multipart/form-data; boundary={EDGE}"),
+            )
+            .body(body)
+            .send()
+            .await
+            .ok()?;
+        let status = answer.status();
+        let answer: Value = answer.json().await.ok()?;
+        let url = text(&answer, "/url");
+        if !status.is_success() || !url.starts_with("https://") {
+            tracing::warn!(status = status.as_u16(), "Zernio did not take a picture");
+            return None;
+        }
+        let mut hosted = hosted();
+        if hosted.len() >= MAX_HOSTED {
+            hosted.clear();
+        }
+        hosted.insert(name.to_string(), (url.to_string(), now()));
+        Some(url.to_string())
     }
 }
 
@@ -615,7 +681,8 @@ mod tests {
         let card = |picture: Option<&str>| Card {
             title: "Hakka noodles".into(),
             subtitle: "food, saved today".into(),
-            link: "https://www.instagram.com/reel/a/".into(),
+            link: Some("https://www.instagram.com/reel/a/".into()),
+            action: "Watch",
             picture: picture.map(Into::into),
         };
         let cards = [card(Some("https://x.fbcdn.net/a.jpg")), card(None)];
@@ -633,7 +700,34 @@ mod tests {
         let elements = &body["template"]["elements"];
         assert_eq!(elements[0]["imageUrl"], "https://x.fbcdn.net/a.jpg");
         assert_eq!(elements[1].get("imageUrl"), None);
-        assert_eq!(elements[1]["buttons"][0]["url"], cards[1].link.as_str());
+        assert_eq!(elements[0]["buttons"][0]["title"], "Watch");
+        assert_eq!(elements[1]["buttons"][0]["url"], json!(cards[1].link));
+    }
+
+    #[tokio::test]
+    async fn a_picture_is_uploaded_once() {
+        let server = MockServer::start().await;
+        let answer =
+            json!({"id": "u", "status": "completed", "url": "https://media.example/1.jpg"});
+        Mock::given(method("POST"))
+            .and(path("/media/uploads"))
+            .respond_with(ResponseTemplate::new(201).set_body_json(answer))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let zernio = client(&server);
+        for _ in 0..2 {
+            let url = zernio.host_picture("1", b"\xff\xd8jpeg".to_vec()).await;
+            assert_eq!(url.as_deref(), Some("https://media.example/1.jpg"));
+        }
+        let sent = server.received_requests().await.unwrap().remove(0);
+        let edge = sent.headers["content-type"].to_str().unwrap();
+        let edge = edge.strip_prefix("multipart/form-data; boundary=").unwrap();
+        let body = String::from_utf8_lossy(&sent.body).into_owned();
+        assert!(body.starts_with(&format!(
+            "--{edge}\r\nContent-Disposition: form-data; name=\"file\""
+        )));
+        assert!(body.ends_with(&format!("jpeg\r\n--{edge}--\r\n")), "{body}");
     }
 
     #[tokio::test]

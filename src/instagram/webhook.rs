@@ -201,7 +201,11 @@ fn parse_message(item: &Value, events: &mut Vec<InboundEvent>) {
                 .filter(|t| !t.trim().is_empty())
                 .map(str::to_owned),
             reel_video_id: payload
-                .and_then(|p| p.get("reel_video_id"))
+                .and_then(|p| {
+                    p.get("reel_video_id")
+                        .filter(|id| !id.is_null())
+                        .or(p.get("ig_post_media_id"))
+                })
                 .and_then(|id| identifier(id, MAX_ACCOUNT_ID_BYTES)),
             note: text.clone(),
         });

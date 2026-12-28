@@ -5,6 +5,7 @@ pub const MAX_QUERY_BYTES: usize = 200;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
     Help,
+    /// Anything that is no command: it is answered with how to save and find.
     Hello,
     Recent,
     Stats,
@@ -54,8 +55,7 @@ fn city(words: &[&str]) -> Option<String> {
     plain.then(|| words.join(" "))
 }
 
-/// Commands are exact: anything that only starts like one is a search, so that
-/// "send me to bali reels" finds reels.
+/// Commands are exact, and only "find" starts a search. The rest is talk.
 pub fn parse(text: &str) -> Command {
     let text = text.trim();
     let body = text.strip_prefix('/').unwrap_or(text);
@@ -63,20 +63,17 @@ pub fn parse(text: &str) -> Command {
     let Some((first, args)) = words.split_first() else {
         return Command::Help;
     };
-    let search = || Command::Search(truncate(text, MAX_QUERY_BYTES).to_string());
     let one_id = |make: fn(i64) -> Command, usage: &'static str| match args {
         [] => Command::Usage(usage),
-        [id] => parse_id(id).map_or_else(search, make),
-        _ => search(),
+        [id] => parse_id(id).map_or(Command::Hello, make),
+        _ => Command::Hello,
     };
 
-    match (first.to_lowercase().as_str(), args) {
+    match (first.to_lowercase().trim_end_matches(':'), args) {
         ("help", []) => Command::Help,
-        ("hi" | "hii" | "hello" | "hey" | "heyy" | "yo" | "start" | "namaste", []) => {
-            Command::Hello
+        ("find" | "search", []) => {
+            Command::Usage("Type find and what you remember, like find momos in delhi.")
         }
-        // Nobody needs these words, but many expect them.
-        ("find" | "search", []) => Command::Usage("Type what you remember, like momos in delhi."),
         ("find" | "search", _) => {
             let words = args.join(" ");
             match Category::parse(&words) {
@@ -99,7 +96,7 @@ pub fn parse(text: &str) -> Command {
             Command::Forget(true)
         }
         ("places", []) => Command::Places(None),
-        ("places", _) => city(args).map_or_else(search, |c| Command::Places(Some(c))),
+        ("places", _) => city(args).map_or(Command::Hello, |c| Command::Places(Some(c))),
         ("send", _) => one_id(Command::Send, "Use: send <id>"),
         ("info", _) => one_id(Command::Info, "Use: info <id>"),
         ("delete", _) => one_id(Command::Delete, "Use: delete <id>"),
@@ -108,17 +105,17 @@ pub fn parse(text: &str) -> Command {
         ("recat", [id, name]) => match (parse_id(id), Category::parse(name)) {
             (Some(id), Some(category)) => Command::Recat(id, category),
             (Some(_), None) => Command::UnknownCategory((*name).to_string()),
-            (None, _) => search(),
+            (None, _) => Command::Hello,
         },
         (word, []) => match Category::parse(word) {
             Some(category) => Command::Category(category),
             None if word.len() <= 2 && word.parse::<usize>().is_ok_and(|n| n > 0) => {
-                word.parse().map_or_else(|_| search(), Command::Pick)
+                word.parse().map_or(Command::Hello, Command::Pick)
             }
-            None if word.starts_with('#') => parse_id(word).map_or_else(search, Command::Info),
-            None => search(),
+            None if word.starts_with('#') => parse_id(word).map_or(Command::Hello, Command::Info),
+            None => Command::Hello,
         },
-        _ => search(),
+        _ => Command::Hello,
     }
 }
 
@@ -147,17 +144,17 @@ mod tests {
         assert_eq!(parse(" /HELP "), Command::Help);
         assert_eq!(parse(""), Command::Help);
         assert_eq!(parse("Recent"), Command::Recent);
-        for text in ["hi", "Hello", "/start"] {
-            assert_eq!(parse(text), Command::Hello);
-        }
-        for text in ["/find best momos", "Search best momos", "find  best momos"] {
+        for text in [
+            "/find best momos",
+            "Search best momos",
+            "find  best momos",
+            "Find: best momos",
+        ] {
             assert_eq!(parse(text), search("best momos"));
         }
         assert_eq!(parse("/find food"), Command::Category(Category::Food));
-        assert_eq!(parse("hey ya song"), search("hey ya song"));
         assert_eq!(parse("stats"), Command::Stats);
         assert_eq!(parse("Web"), Command::Web);
-        assert_eq!(parse("web design"), search("web design"));
         assert_eq!(parse("places"), Command::Places(None));
         assert_eq!(
             parse("places New Delhi"),
@@ -169,7 +166,6 @@ mod tests {
         assert_eq!(parse("#3"), Command::Info(3));
         assert_eq!(parse("3"), Command::Pick(3));
         assert_eq!(parse("10"), Command::Pick(10));
-        assert_eq!(parse("0"), search("0"));
         assert_eq!(parse("DELETE 4"), Command::Delete(4));
         assert_eq!(
             parse("recat #4 Travel"),
@@ -186,10 +182,6 @@ mod tests {
         }
         assert_eq!(parse("Forget me"), Command::Forget(false));
         assert_eq!(parse("forget me yes"), Command::Forget(true));
-        assert_eq!(
-            parse("forget me not flowers"),
-            search("forget me not flowers")
-        );
     }
 
     #[test]
@@ -197,14 +189,13 @@ mod tests {
         for text in ["more", "Show more", "/next"] {
             assert_eq!(parse(text), Command::More, "{text}");
         }
-        assert_eq!(parse("more momos"), search("more momos"));
         for text in [
             "recent",
             "food",
             "missed this",
             "places new delhi",
-            "best momos",
-            "more momos",
+            "find best momos",
+            "find more momos",
         ] {
             let command = parse(text);
             let again = repeat(&command).unwrap();
@@ -221,8 +212,16 @@ mod tests {
     }
 
     #[test]
-    fn sentences_are_searches() {
+    fn only_find_starts_a_search() {
         for text in [
+            "hi",
+            "/start",
+            "ok thanks",
+            "momos",
+            "web design",
+            "more momos",
+            "forget me not flowers",
+            "0",
             "places to eat in goa",
             "send me to bali reels",
             "send bali",
@@ -239,13 +238,15 @@ mod tests {
             "delete 99999999999999999999",
             "चाउमीन 🍜",
         ] {
-            assert_eq!(parse(text), search(text), "{text}");
+            assert_eq!(parse(text), Command::Hello, "{text}");
+            let command = parse(&format!("find {text}"));
+            assert_eq!(command, search(text), "find {text}");
         }
     }
 
     #[test]
     fn long_text_is_cut_safely() {
-        let text = "🍜".repeat(200);
+        let text = format!("find {}", "🍜".repeat(200));
         let Command::Search(q) = parse(&text) else {
             panic!("not a search")
         };

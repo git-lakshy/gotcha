@@ -88,6 +88,15 @@ impl Messenger for FakeMessenger {
         *self.cards.lock().unwrap() = cards.to_vec();
         Ok(())
     }
+    async fn shared_file(&self, sender: &str, message: &str, index: u32) -> Option<String> {
+        Some(format!(
+            "https://lookaside.fbsbx.com/{sender}/{message}/{index}"
+        ))
+    }
+    async fn host_picture(&self, name: &str, jpeg: Vec<u8>) -> Option<String> {
+        assert!(jpeg.starts_with(&[0xff, 0xd8]));
+        Some(format!("https://pictures.example/{name}"))
+    }
 }
 
 /// Serves a small generated video, after any failures that were queued.
@@ -413,10 +422,11 @@ async fn share_search_send_and_unsend() {
     let said = h
         .deliver(OWNER, reel("m1", "555", "Best chowmein in Delhi 🍜"))
         .await;
-    assert_eq!(said, ["Saved #1, processing."]);
+    assert!(said.is_empty(), "it answers when it is done: {said:?}");
 
     let said = h.work().await;
     assert_eq!(said.len(), 1, "{said:?}");
+    assert!(said[0].contains("type find and"), "the first one: {said:?}");
     assert!(said[0].contains("\nFiled in "), "{said:?}");
     let stored = h.app.db.get_reel(1).unwrap().unwrap();
     assert_eq!(stored.status, ReelStatus::Ready);
@@ -438,11 +448,11 @@ async fn share_search_send_and_unsend() {
         ["Already saved as #1."]
     );
 
-    let found = h.say("m3", "chowmein").await;
+    let found = h.say("m3", "find chowmein").await;
     assert_eq!(found.len(), 1, "it has no lasting link: {found:?}");
     assert!(found[0].contains("\n1. "), "{found:?}");
     assert!(!found[0].contains("fbsbx"), "temporary links are not shown");
-    assert!(h.say("m4", "zebra crossing").await[0].starts_with("Nothing saved matches"));
+    assert!(h.say("m4", "find zebra crossing").await[0].starts_with("Nothing saved matches"));
 
     assert!(h.say("m5", "send #1").await.is_empty());
     let (to, url) = h.messenger.videos.lock().unwrap().remove(0);
@@ -714,8 +724,8 @@ async fn pasted_links_are_saved_but_never_fetched() {
             "paneer tikka stall https://www.instagram.com/reel/AbC123/?igsh=zzz",
         )
         .await;
-    assert_eq!(said, ["Saved #1."]);
-    h.work().await;
+    assert!(said.is_empty(), "{said:?}");
+    assert!(h.work().await[0].contains("\nFiled in food"));
     assert!(h.fetcher.urls.lock().unwrap().is_empty());
     let stored = h.app.db.get_reel(1).unwrap().unwrap();
     assert_eq!(
@@ -729,9 +739,12 @@ async fn pasted_links_are_saved_but_never_fetched() {
         ["https://www.instagram.com/reel/AbC123/"]
     );
 
-    let said = h.say("m3", "instagram.com/p/NoWords").await;
-    assert!(said[0].starts_with("Saved #2."), "{said:?}");
-    assert!(h.work().await.is_empty());
+    assert!(h.say("m3", "instagram.com/p/NoWords").await.is_empty());
+    let said = h.work().await;
+    assert!(
+        said[0].starts_with("Saved #2, but only its link"),
+        "{said:?}"
+    );
     assert_eq!(
         h.app.db.get_reel(2).unwrap().unwrap().status,
         ReelStatus::Ready
@@ -773,13 +786,13 @@ async fn an_unreadable_video_is_filed_from_its_caption() {
         h.app.db.get_reel(1).unwrap().unwrap().status,
         ReelStatus::Ready
     );
-    assert!(h.say("s1", "jamun").await[0].contains("\n1. "));
+    assert!(h.say("s1", "find jamun").await[0].contains("\n1. "));
 
     // With no words at all there is nothing to file.
     h.deliver(OWNER, reel("m2", "2", "")).await;
     let said = h.work().await;
     assert!(
-        said[0].contains("Missed this one: I couldn't open #2"),
+        said[0].starts_with("Unable to save the reel you sent."),
         "{said:?}"
     );
     assert_eq!(
@@ -870,10 +883,7 @@ async fn sharing_a_failed_reel_again_retries_it() {
         ReelStatus::Failed
     );
 
-    assert_eq!(
-        h.deliver(OWNER, reel("m2", "7", "")).await,
-        ["Trying #1 again."]
-    );
+    assert!(h.deliver(OWNER, reel("m2", "7", "")).await.is_empty());
     let said = h.work().await;
     assert!(said[0].contains("what #1 is about"), "{said:?}");
     assert_eq!(
@@ -904,9 +914,8 @@ async fn a_shared_page_link_is_kept_but_not_fetched() {
     let message = json!({ "mid": "m1", "attachments": [{ "type": "share", "payload": {
         "url": "https://www.instagram.com/p/Xy9/?igsh=1",
     }}]});
-    let said = h.deliver(OWNER, message).await;
-    assert!(said[0].starts_with("Saved #1."), "{said:?}");
-    assert!(h.work().await.is_empty());
+    assert!(h.deliver(OWNER, message).await.is_empty());
+    assert!(h.work().await[0].starts_with("Saved #1, but only its link"));
     assert!(h.fetcher.urls.lock().unwrap().is_empty());
     assert_eq!(
         h.say("m2", "send 1").await,
@@ -945,14 +954,20 @@ async fn a_picture_post_is_filed_but_not_sent_as_video() {
         "title": "linen shirts sale",
         "url": "https://lookaside.fbsbx.com/ig_messaging_cdn/?asset_id=9",
     }}]});
-    assert_eq!(h.deliver(OWNER, message).await, ["Saved #1, processing."]);
-    assert!(h.work().await[0].contains("\nFiled in "));
+    assert!(h.deliver(OWNER, message).await.is_empty());
+    let said = h.work().await;
+    assert!(said[0].contains("\nFiled in "), "{said:?}");
+    assert!(
+        said[0].contains("first picture of a shared post"),
+        "{said:?}"
+    );
     let stored = h.app.db.get_reel(1).unwrap().unwrap();
     assert_eq!(stored.video_path.as_deref(), Some("media/1.jpg"));
     assert_eq!(stored.thumbnail_path.as_deref(), Some("thumbs/1.jpg"));
 
     let said = h.say("m2", "send 1").await;
-    assert!(said[0].contains("it is a picture"), "{said:?}");
+    assert!(said[0].contains("saved today, #1"), "{said:?}");
+    assert_eq!(h.messenger.cards.lock().unwrap().len(), 1);
     assert!(h.messenger.videos.lock().unwrap().is_empty());
 }
 
@@ -1014,7 +1029,7 @@ async fn speech_is_searchable_and_its_loss_is_not_fatal() {
     );
     h.deliver(OWNER, reel("m1", "1", "dessert")).await;
     h.work().await;
-    assert!(h.say("s1", "saffron").await[0].contains("\n1. "));
+    assert!(h.say("s1", "find saffron").await[0].contains("\n1. "));
 
     let h = build_harness(|_| {}, |e| e, Arc::new(Hears(None)));
     h.deliver(OWNER, reel("m1", "1", "dessert")).await;
@@ -1283,7 +1298,7 @@ impl Harness {
 #[tokio::test]
 async fn s1_only_reels_are_stored_not_what_people_type() {
     let h = harness();
-    h.say("t1", "MYPRIVATETEXT").await;
+    h.say("t1", "find MYPRIVATETEXT").await;
     h.deliver("666", reel("s1", "1", "STRANGERSECRET")).await;
     let body = "UNREADABLE {".to_string();
     let signature = sign(&body);
@@ -1434,7 +1449,7 @@ async fn s7_replies_carry_no_links_of_a_strangers_choosing() {
     let caption = "momos at EVIL.example, www.evil.example/a \u{1F4CD} Evil.Example Cafe, Delhi \
                    https://evil.example/login #evil";
     let mut said = h.deliver(OWNER, reel("m1", "1", caption)).await;
-    said.extend(h.say("m2", "momos").await); // still pending: shows the caption
+    said.extend(h.say("m2", "find momos").await); // still pending: shows the caption
     said.extend(h.work().await);
     for (mid, text) in [
         ("s1", "momos"),
@@ -1485,7 +1500,7 @@ async fn b1_words_sent_with_a_saved_link_are_added() {
     assert_eq!(h.get(1).note, "best momos majnu ka tila");
     assert_eq!(h.get(1).status, ReelStatus::Ready);
     assert_eq!(h.get(1).category, Category::Food, "processed again");
-    assert!(h.say("s1", "momos").await[0].contains("\n1. "));
+    assert!(h.say("s1", "find momos").await[0].contains("\n1. "));
 
     let said = h
         .say("m3", &format!("Best  MOMOS majnu ka tila {link}"))
@@ -1518,7 +1533,7 @@ async fn b1_words_sent_with_a_reshared_reel_are_added() {
     let stored = h.get(1);
     assert_eq!(stored.note, "sharma ji ka dhaba jaipur");
     assert_eq!(stored.caption, "weekend thali");
-    assert!(h.say("s1", "dhaba").await[0].contains("\n1. "));
+    assert!(h.say("s1", "find dhaba").await[0].contains("\n1. "));
 }
 
 #[tokio::test]
@@ -1535,8 +1550,7 @@ async fn b1_a_pasted_link_revives_a_failed_reel() {
     h.app.db.fail_job(job.id, "boom", None).unwrap();
     assert_eq!(h.get(1).status, ReelStatus::Failed);
 
-    let said = h.say("m2", link).await;
-    assert!(said[0].starts_with("Trying #1 again."), "{said:?}");
+    assert!(h.say("m2", link).await.is_empty());
     h.work().await;
     assert_eq!(h.get(1).status, ReelStatus::Ready);
 }
@@ -1581,10 +1595,7 @@ async fn b3_a_revived_reel_downloads_its_media_again() {
     assert_eq!(h.get(1).status, ReelStatus::Failed);
 
     *h.fetcher.picture.lock().unwrap() = None;
-    assert_eq!(
-        h.deliver(OWNER, reel("m2", "77", "")).await,
-        ["Trying #1 again."]
-    );
+    assert!(h.deliver(OWNER, reel("m2", "77", "")).await.is_empty());
     let said = h.work().await;
     assert!(said[0].contains("what #1 is about"), "{said:?}");
     assert_eq!(h.fetcher.urls.lock().unwrap().len(), 2);
@@ -1626,7 +1637,7 @@ async fn b5_media_on_an_unlisted_host_is_reported() {
     h.deliver(OWNER, message("m2", "10", "")).await;
     let said = h.work().await;
     assert!(
-        said[0].contains("Missed this one: I couldn't open #2"),
+        said[0].starts_with("Unable to save the reel you sent."),
         "{said:?}"
     );
 }
@@ -1636,8 +1647,8 @@ async fn b9_a_latin_dish_name_finds_a_devanagari_caption() {
     let h = harness();
     h.deliver(OWNER, reel("m1", "1", "दिल्ली के मशहूर मोमो")).await;
     h.work().await;
-    assert!(h.say("s1", "momos").await[0].contains("\n1. "));
-    assert!(h.say("s2", "delhi ke momos").await[0].contains("\n1. "));
+    assert!(h.say("s1", "find momos").await[0].contains("\n1. "));
+    assert!(h.say("s2", "find delhi ke momos").await[0].contains("\n1. "));
 }
 
 #[tokio::test]
@@ -1661,7 +1672,7 @@ async fn b10_unsending_one_of_two_shares_keeps_the_reel() {
     assert_eq!(stored.status, ReelStatus::Ready);
     assert!(!format!("{stored:?}").contains("zebraword"));
     assert_eq!(h.stored("zebraword"), 0);
-    assert!(h.say("s1", "zebraword").await[0].starts_with("Nothing saved matches"));
+    assert!(h.say("s1", "find zebraword").await[0].starts_with("Nothing saved matches"));
 
     h.unsend("m2").await;
     assert_eq!(h.total(), 0);
@@ -2075,7 +2086,7 @@ async fn each_sender_has_a_library_of_their_own() {
     h.deliver(OWNER, reel("m1", "1", caption)).await;
     // The very same reel: it is new to this person, not a duplicate.
     let said = h.deliver(OTHER, reel("o1", "1", caption)).await;
-    assert_eq!(said, ["Saved #2, processing."]);
+    assert!(said.is_empty(), "{said:?}");
     h.work().await;
 
     let ask = async |mid: &str, text: &str| {
@@ -2234,9 +2245,10 @@ async fn a_pasted_link_is_opened_and_its_video_watched() {
     h.opener.answers.lock().unwrap().push_back(Ok(Opened {
         media_url: Some("https://x.fbcdn.net/v.mp4?sig=1".into()),
         caption: "Unique places around Gokarna".into(),
+        ..Opened::default()
     }));
     let link = "https://www.instagram.com/reel/AbC123/";
-    assert_eq!(h.say("m1", link).await, ["Saved #1, processing."]);
+    assert!(h.say("m1", link).await.is_empty());
     let said = h.work().await;
     assert!(said[0].contains("\nFiled in travel"), "{said:?}");
     assert!(!said[0].contains("from its words only"), "{said:?}");
@@ -2252,7 +2264,7 @@ async fn a_pasted_link_is_opened_and_its_video_watched() {
     assert_eq!(stored.video_path, None);
     assert!(!h.data("media/1.mp4").exists());
     assert_eq!(h.say("m2", "send 1").await, [link]);
-    assert!(h.say("m3", "gokarna").await[0].contains("\n1. "));
+    assert!(h.say("m3", "find gokarna").await[0].contains("\n1. "));
 
     // Deleted since: what was seen in the video is not forgotten.
     h.say("m4", &format!("go in october {link}")).await;
@@ -2268,7 +2280,7 @@ async fn a_link_that_leads_off_the_media_hosts_is_not_followed() {
     let (h, _) = looking(Category::Travel);
     h.opener.answers.lock().unwrap().push_back(Ok(Opened {
         media_url: Some("https://192.168.0.1/admin".into()),
-        caption: String::new(),
+        ..Opened::default()
     }));
     h.say("m1", "https://www.instagram.com/reel/AbC123/").await;
     h.work().await;
@@ -2282,7 +2294,10 @@ async fn what_cannot_be_placed_is_missed_until_it_is_moved() {
     let (h, _) = looking(Category::Missed);
     h.say("m1", "https://www.instagram.com/reel/Gone1/").await;
     let said = h.work().await;
-    assert!(said[0].starts_with("Missed this one"), "{said:?}");
+    assert!(
+        said[0].starts_with("Unable to save this reel:\nhttps://www.instagram.com/reel/Gone1/\n"),
+        "{said:?}"
+    );
     assert_eq!(h.get(1).category, Category::Missed);
     // Watched, but it says nothing.
     h.deliver(OWNER, reel("m2", "2", "")).await;
@@ -2311,22 +2326,22 @@ async fn open_signup_gives_everyone_a_library_and_a_limit() {
     let new = "777";
     let text = |mid: &str, t: &str| json!({ "mid": mid, "text": t });
     let hello = h.deliver(new, text("h1", "hello")).await;
-    assert!(hello[0].starts_with("I'm gotcha."), "{hello:?}");
+    assert!(hello[0].starts_with("Hi, I'm gotcha."), "{hello:?}");
     for i in 1..=2 {
         let said = h
             .deliver(new, reel(&format!("m{i}"), &format!("{i}"), "momos"))
             .await;
-        assert!(said[0].starts_with("Saved #"), "{said:?}");
+        assert!(said.is_empty(), "{said:?}");
     }
     // Deleting makes no room, and the listed owner has no limit.
     h.deliver(new, text("d1", "delete 1")).await;
     let said = h.deliver(new, reel("m3", "3", "momos")).await;
-    assert!(said[0].starts_with("Not saved"), "{said:?}");
+    assert!(said[0].contains("2 reels a day is the most"), "{said:?}");
     for i in 4..=7 {
         let said = h
             .deliver(OWNER, reel(&format!("m{i}"), &format!("{i}"), "dosa"))
             .await;
-        assert!(said[0].starts_with("Saved #"), "{said:?}");
+        assert!(said.is_empty(), "{said:?}");
     }
     h.work().await;
 
@@ -2559,6 +2574,7 @@ async fn a_reel_queued_again_waits_for_the_worker_on_it() {
 }
 
 const ZERNIO_KEY: &str = "sk_test_0123456789";
+const WAITLIST: &str = "https://gotcha.moyst.dev/join";
 
 fn on_zernio() -> Harness {
     harness_with(
@@ -2568,6 +2584,7 @@ fn on_zernio() -> Harness {
             set(p, "ZERNIO_ACCOUNT_ID", "acc");
             set(p, "OPEN_SIGNUP", "true");
             set(p, "MAX_PEOPLE", "1");
+            set(p, "WAITLIST_URL", WAITLIST);
         },
         |e| e,
     )
@@ -2615,13 +2632,13 @@ async fn a_stranger_joins_by_writing_until_there_is_no_room() {
         h.messenger.take()
     };
     let said = say(from("777", "a1", Some("hi there"), None)).await;
-    assert!(said[0].starts_with("I'm gotcha."), "{said:?}");
+    assert!(said[0].starts_with("Hi, I'm gotcha. Share"), "{said:?}");
     let said = say(from("777", "a2", None, Some("best momos in delhi"))).await;
-    assert!(said[0].starts_with("Saved #1, processing."), "{said:?}");
+    assert!(said.is_empty(), "{said:?}");
     let filed = h.work().await;
     assert!(filed[0].contains("\nFiled in food"), "{filed:?}");
     for (id, words) in [
-        ("a3", "momos"),
+        ("a3", "Find momos"),
         ("a4", "/find momos"),
         ("a5", "search momos"),
     ] {
@@ -2645,8 +2662,8 @@ async fn a_stranger_joins_by_writing_until_there_is_no_room() {
     );
     say(from("777", "a7", Some("forget me yes"), None)).await;
     let said = say(from("888", "b3", None, Some("goa beach"))).await;
-    assert!(said[0].starts_with("Saved #2"), "{said:?}");
-    assert!(said[0].contains("You're in."), "{said:?}");
+    assert!(said.is_empty(), "{said:?}");
+    assert!(h.work().await[0].contains("type find and"));
 }
 
 #[tokio::test]
@@ -2728,8 +2745,9 @@ async fn messages_are_asked_for_without_a_public_address() {
     let (said, asked) = show("2026-01-01T10:00:01.000Z", vec![old.clone()]).await;
     assert_eq!((said.len(), asked), (0, 1));
     let (said, _) = show("2026-01-01T11:00:01.000Z", vec![reel.clone(), old.clone()]).await;
-    assert_eq!(said, ["Saved #1, processing."]);
+    assert!(said.is_empty(), "{said:?}");
     h.work().await;
+    assert_eq!(h.total(), 1);
     // Newest first, as Zernio lists them; what was handled is not handled again.
     let all = || vec![find.clone(), reel.clone(), old.clone()];
     let (said, _) = show("2026-01-01T11:00:10.000Z", all()).await;
@@ -2764,7 +2782,7 @@ async fn a_list_comes_with_cards_and_is_picked_from_by_number() {
     assert!(!said[0].contains("http"), "{said:?}");
 
     let cards = h.messenger.cards.lock().unwrap().clone();
-    let links: Vec<_> = cards.iter().map(|c| c.link.clone()).collect();
+    let links: Vec<_> = cards.iter().filter_map(|c| c.link.clone()).collect();
     assert_eq!(
         links,
         [link(3), link(2), link(1)],
@@ -2838,5 +2856,143 @@ async fn more_goes_on_where_the_last_list_ended() {
         assert_eq!(names.len(), 12, "each once: {listed:?}");
         let said = h.say(&format!("{id}end"), "more").await;
         assert_eq!(said, ["That was all of them."]);
+    }
+}
+
+#[tokio::test]
+async fn only_find_searches_and_the_rest_is_greeted() {
+    let h = harness();
+    let said = h.say("a1", "momos").await;
+    assert!(said[0].starts_with("Hi, I'm gotcha."), "{said:?}");
+    h.deliver(OWNER, reel("m1", "1", "Paneer tikka stall"))
+        .await;
+    h.work().await;
+    for (id, text) in [("a2", "ok thanks"), ("a3", "paneer"), ("a4", "hi")] {
+        let said = h.say(id, text).await;
+        assert!(said[0].starts_with("Hi. Share a new reel"), "{said:?}");
+        // What it suggests works.
+        let example = said[0].lines().last().unwrap();
+        let found = h.say(&format!("{id}f"), example).await;
+        assert!(found[0].starts_with("1 found for "), "{example}: {found:?}");
+    }
+}
+
+#[tokio::test]
+async fn people_who_are_not_in_get_the_waitlist_once_a_day() {
+    const STRANGER: &str = "888";
+    let h = harness_with(|p| set(p, "WAITLIST_URL", WAITLIST), |e| e);
+    let gone = json!({ "mid": "s0", "is_deleted": true });
+    assert!(h.deliver(STRANGER, gone).await.is_empty());
+    let said = h.deliver(STRANGER, reel("s1", "1", "momos")).await;
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(
+        said[0].contains("enter your Instagram username"),
+        "{said:?}"
+    );
+    assert!(said[0].ends_with(WAITLIST), "{said:?}");
+    let again = json!({ "mid": "s2", "text": "find momos" });
+    assert!(h.deliver(STRANGER, again).await.is_empty());
+    assert_eq!((h.total(), h.stored(STRANGER)), (0, 0));
+
+    // Off unless it is set.
+    let h = harness();
+    let hello = json!({ "mid": "s1", "text": "hi" });
+    assert!(h.deliver(STRANGER, hello).await.is_empty());
+}
+
+#[tokio::test]
+async fn a_failure_that_lasts_is_said_once_and_then_the_end_of_it() {
+    let h = harness();
+    let timeout = || StageError::transient(std::io::Error::other("timeout"));
+    let bad = h.dir.path().join("bad.bin");
+    std::fs::write(&bad, b"\0\0\0\x18ftypisomgarbagegarbage").unwrap();
+    *h.fetcher.picture.lock().unwrap() = Some(bad);
+    h.deliver(OWNER, reel("m1", "1", "")).await;
+    let mut said = Vec::new();
+    for attempt in 1..=worker::MAX_ATTEMPTS {
+        if attempt < worker::MAX_ATTEMPTS {
+            h.fetcher.failures.lock().unwrap().push_back(timeout());
+        }
+        // As if its delay had passed.
+        let later = now() + 100_000;
+        let job = h.app.db.claim_job(later, 60, &HashSet::new()).unwrap();
+        worker::run_job(&h.app, job.unwrap(), 0).await.unwrap();
+        said.push(h.messenger.take());
+    }
+    let counts: Vec<_> = said.iter().map(Vec::len).collect();
+    assert_eq!(counts, [0, 1, 0, 0, 1], "{said:?}");
+    assert!(said[1][0].contains("trouble"), "{said:?}");
+    assert!(said[4][0].starts_with("Unable to save"), "{said:?}");
+}
+
+#[tokio::test]
+async fn every_picture_of_a_pasted_post_is_looked_at() {
+    let (h, eyes) = looking(Category::Travel);
+    let picture = h.dir.path().join("one.jpg");
+    ffmpeg(
+        &[
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc=size=640x640",
+            "-frames:v",
+            "1",
+        ],
+        &picture,
+    );
+    *h.fetcher.picture.lock().unwrap() = Some(picture);
+    let at = |i: usize| format!("https://x.fbcdn.net/{i}.jpg");
+    h.opener.answers.lock().unwrap().push_back(Ok(Opened {
+        media_url: Some(at(1)),
+        others: vec![at(2), "https://evil.example/3.jpg".into(), at(4)],
+        caption: "Three places".into(),
+    }));
+    h.say("m1", "https://www.instagram.com/p/AbC123/").await;
+    let said = h.work().await;
+    assert!(said[0].contains("\nFiled in travel"), "{said:?}");
+    assert!(!said[0].contains("first picture"), "{said:?}");
+    assert_eq!(*h.fetcher.urls.lock().unwrap(), [at(1), at(2), at(4)]);
+    assert_eq!(eyes.seen.lock().unwrap()[0].0, 3);
+    assert!(!h.data("media/1.part").exists());
+}
+
+#[tokio::test]
+async fn what_was_shared_without_a_link_gets_a_card_too() {
+    let h = harness();
+    let picture = h.dir.path().join("one.jpg");
+    ffmpeg(
+        &[
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc=size=640x640",
+            "-frames:v",
+            "1",
+        ],
+        &picture,
+    );
+    h.deliver(OWNER, reel("m1", "1", "momos one")).await;
+    h.work().await;
+    *h.fetcher.picture.lock().unwrap() = Some(picture);
+    let post = |mid: &str, signature: &str| {
+        json!({ "mid": mid, "attachments": [{ "type": "ig_post", "payload": {
+            "title": "momos two", "ig_post_media_id": "18",
+            "url": format!("https://lookaside.fbsbx.com/x?asset_id=18&signature={signature}"),
+        }}]})
+    };
+    h.deliver(OWNER, post("m2", "a")).await;
+    h.work().await;
+    // The same post again, under another signature.
+    let said = h.deliver(OWNER, post("m3", "b")).await;
+    assert_eq!(said, ["Already saved as #2."]);
+
+    h.say("a1", "food").await;
+    let cards = h.messenger.cards.lock().unwrap().clone();
+    let file = |mid: &str| Some(format!("https://lookaside.fbsbx.com/{OWNER}/{mid}/0"));
+    assert_eq!(cards.len(), 2);
+    for (card, mid, action, id) in [(&cards[0], "m2", "Open", 2), (&cards[1], "m1", "Watch", 1)] {
+        assert_eq!((&card.link, card.action), (&file(mid), action));
+        let picture = format!("https://pictures.example/{id}");
+        assert_eq!(card.picture.as_deref(), Some(picture.as_str()));
     }
 }

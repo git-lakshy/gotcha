@@ -203,9 +203,15 @@ impl Db {
                       WHERE id = ?1",
                     params![job_id, at, truncate(error, MAX_ERROR)],
                 )?;
+                let waiting = tx.query_row(
+                    "SELECT EXISTS (SELECT 1 FROM jobs j JOIN reels r ON r.id = j.reel_id
+                                     WHERE j.id = ?1 AND r.needs_notify)",
+                    [job_id],
+                    |r| r.get(0),
+                )?;
                 Ok(Closed {
                     existed: changed > 0,
-                    notify: false,
+                    notify: waiting,
                 })
             } else {
                 tx.execute(
