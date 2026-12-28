@@ -649,7 +649,7 @@ fn file_database_persists_and_is_private() {
         assert_eq!(pragma("foreign_keys"), 1);
         assert_eq!(pragma("secure_delete"), 1);
         assert_eq!(pragma("busy_timeout"), 5000);
-        assert_eq!(pragma("user_version"), 4);
+        assert_eq!(pragma("user_version"), 5);
         id
     };
     let db = Db::open(&path).unwrap();

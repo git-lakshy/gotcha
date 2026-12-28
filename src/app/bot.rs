@@ -3,10 +3,10 @@
 //! [`ingest`] does the storage work synchronously and returns the replies, so
 //! the webhook can be acknowledged before anything is sent.
 
-use std::{path::Path, time::Duration};
+use std::{collections::HashSet, path::Path, time::Duration};
 
 use crate::{
-    db::{Db, InsertOutcome},
+    db::{Db, InsertOutcome, Joined},
     instagram::{InboundEvent, only_senders, parse_events},
     media,
     search::SearchQuery,
@@ -147,6 +147,35 @@ pub fn ingest(app: &App, body: &[u8]) -> anyhow::Result<(Vec<Outgoing>, bool)> {
         .collect();
 
     let _one_at_a_time = lock(&app.events);
+    let mut replies = Vec::new();
+    let mut newcomers = HashSet::new();
+    let mut full = HashSet::new();
+    for event in &events {
+        let (sender, _, message_id) = parties(event);
+        // Those the operator listed are in already and take nobody's place.
+        if matches!(event, InboundEvent::Deleted { .. })
+            || app.config.allowed_senders.contains(sender)
+            || seen::contains(&app.db, &unsent(sender, message_id))?
+        {
+            continue;
+        }
+        match app.db.join(sender, now(), app.config.max_people)? {
+            Joined::Before => {}
+            Joined::Now => {
+                newcomers.insert(sender.to_string());
+            }
+            Joined::Full => {
+                // Said once, not to every message.
+                if full.insert(sender.to_string()) && first_time(app, format!("full {sender}")) {
+                    replies.push(text_to(sender, replies::FULL));
+                }
+            }
+        }
+    }
+    let events: Vec<InboundEvent> = events
+        .into_iter()
+        .filter(|event| !full.contains(parties(event).0))
+        .collect();
     // Only deliveries that say something new from an allowed sender are kept,
     // and never one that repeats a message which has been taken back.
     let mut fresh = false;
@@ -160,15 +189,25 @@ pub fn ingest(app: &App, body: &[u8]) -> anyhow::Result<(Vec<Outgoing>, bool)> {
     }
     if fresh && !taken_back {
         // Before the events: an unsend among them purges this copy too.
-        let kept = only_senders(body, |sender| app.config.allows(sender));
+        let kept = only_senders(body, |sender| {
+            app.config.allows(sender) && !full.contains(sender)
+        });
         app.db.store_raw_event(&kept, now())?;
     }
 
-    let mut replies = Vec::new();
     let mut ok = true;
     for event in events {
         match handle(app, event) {
-            Ok(more) => replies.extend(more),
+            Ok(mut more) => {
+                if let Some(Outgoing::Text { to, text }) = more.first_mut()
+                    && text.starts_with("Saved ")
+                    && newcomers.remove(to.as_str())
+                {
+                    text.push('\n');
+                    text.push_str(replies::JOINED);
+                }
+                replies.extend(more);
+            }
             Err(e) => {
                 tracing::error!(error = %app.redact(format!("{e:#}")), "could not handle an event");
                 ok = false;
@@ -384,6 +423,12 @@ fn run_command(app: &App, sender: &str, command: Command) -> anyhow::Result<Vec<
     let reply = match command {
         Command::Help => replies::HELP.to_string(),
         Command::Usage(usage) => usage.to_string(),
+        Command::Hello => if db.recent(1, 0)?.is_empty() {
+            replies::WELCOME
+        } else {
+            replies::HELLO
+        }
+        .to_string(),
         Command::Recent => {
             let reels = db.recent(replies::MAX_RESULTS as u32, 0)?;
             if reels.is_empty() {

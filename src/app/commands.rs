@@ -5,6 +5,7 @@ pub const MAX_QUERY_BYTES: usize = 200;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
     Help,
+    Hello,
     Recent,
     Stats,
     Web,
@@ -66,6 +67,14 @@ pub fn parse(text: &str) -> Command {
 
     match (first.to_lowercase().as_str(), args) {
         ("help", []) => Command::Help,
+        ("hi" | "hii" | "hello" | "hey" | "heyy" | "yo" | "start" | "namaste", []) => {
+            Command::Hello
+        }
+        // Nobody needs these words, but many expect them.
+        ("find" | "search", []) => Command::Usage("Type what you remember, like momos in delhi."),
+        ("find" | "search", _) => {
+            Command::Search(truncate(&args.join(" "), MAX_QUERY_BYTES).to_string())
+        }
         ("recent", []) => Command::Recent,
         ("stats", []) => Command::Stats,
         ("web", []) => Command::Web,
@@ -113,6 +122,13 @@ mod tests {
         assert_eq!(parse(" /HELP "), Command::Help);
         assert_eq!(parse(""), Command::Help);
         assert_eq!(parse("Recent"), Command::Recent);
+        for text in ["hi", "Hello", "/start"] {
+            assert_eq!(parse(text), Command::Hello);
+        }
+        for text in ["/find best momos", "Search best momos", "find  best momos"] {
+            assert_eq!(parse(text), search("best momos"));
+        }
+        assert_eq!(parse("hey ya song"), search("hey ya song"));
         assert_eq!(parse("stats"), Command::Stats);
         assert_eq!(parse("Web"), Command::Web);
         assert_eq!(parse("web design"), search("web design"));
@@ -149,7 +165,7 @@ mod tests {
 
     #[test]
     fn incomplete_commands_explain_themselves() {
-        for text in ["send", "info", "delete", "recat", "recat 4"] {
+        for text in ["send", "info", "delete", "recat", "recat 4", "/find"] {
             assert!(matches!(parse(text), Command::Usage(_)), "{text}");
         }
     }

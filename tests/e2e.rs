@@ -14,10 +14,11 @@ use axum::{
     body::Body,
     http::{Request, StatusCode, header},
 };
+use base64::{Engine, engine::general_purpose::STANDARD};
 use hmac::{Hmac, KeyInit, Mac};
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
-use sha2::Sha256;
+use sha2::{Digest, Sha256};
 use tempfile::TempDir;
 use tower::ServiceExt;
 
@@ -38,6 +39,7 @@ use reel_bot::{
     routes::Route,
     transcribe::{NoTranscriber, Transcriber},
     types::{Category, ExtractedPlace, Extraction, ExtractionInput, ReelStatus, now},
+    zernio::Zernio,
 };
 
 const APP_SECRET: &str = "test-app-secret";
@@ -242,6 +244,10 @@ fn harness_on(
             .open_links
             .then(|| opener.clone() as Arc<dyn LinkOpener>),
         messenger: Some(messenger.clone()),
+        zernio: config
+            .zernio
+            .as_ref()
+            .map(|z| Arc::new(Zernio::new(z).unwrap())),
         fetcher: fetcher.clone(),
         routes: routes(rules()),
         fallback: rules(),
@@ -2334,7 +2340,7 @@ async fn open_signup_gives_everyone_a_library_and_a_limit() {
     let new = "777";
     let text = |mid: &str, t: &str| json!({ "mid": mid, "text": t });
     let hello = h.deliver(new, text("h1", "hello")).await;
-    assert!(hello[0].starts_with("Nothing saved yet."), "{hello:?}");
+    assert!(hello[0].starts_with("I'm gotcha."), "{hello:?}");
     for i in 1..=2 {
         let said = h
             .deliver(new, reel(&format!("m{i}"), &format!("{i}"), "momos"))
@@ -2565,4 +2571,118 @@ async fn a_reel_queued_again_waits_for_the_worker_on_it() {
     assert_eq!(*taken.lock().unwrap(), Some(false), "taken by both");
     assert!(worker::run_one(&h.app, 1).await.unwrap(), "still queued");
     assert_eq!(h.get(1).status, ReelStatus::Ready);
+}
+
+const ZERNIO_KEY: &str = "sk_test_0123456789";
+
+fn on_zernio() -> Harness {
+    harness_with(
+        |p| {
+            p.retain(|(name, _)| !name.starts_with("IG_"));
+            set(p, "ZERNIO_API_KEY", ZERNIO_KEY);
+            set(p, "ZERNIO_ACCOUNT_ID", "acc");
+            set(p, "OPEN_SIGNUP", "true");
+            set(p, "MAX_PEOPLE", "1");
+        },
+        |e| e,
+    )
+}
+
+fn zernio_request(object: Value, key: &str) -> Request<Body> {
+    let body = json!({"id": "evt_1", "type": "message.received", "apiVersion": 2,
+        "data": {"object": object}})
+    .to_string();
+    let sent_at = now().to_string();
+    let mut secret = Sha256::new();
+    secret.update(b"gotcha/zernio-webhook/v1\0");
+    secret.update(key);
+    let secret = hex::encode(secret.finalize());
+    let mut mac = Hmac::<Sha256>::new_from_slice(secret.as_bytes()).unwrap();
+    mac.update(format!("evt_1.{sent_at}.{body}").as_bytes());
+    let signature = STANDARD.encode(mac.finalize().into_bytes());
+    Request::post("/webhook/zernio")
+        .header("webhook-id", "evt_1")
+        .header("webhook-timestamp", sent_at)
+        .header("webhook-signature", format!("v1,{signature}"))
+        .body(Body::from(body))
+        .unwrap()
+}
+
+fn from(sender: &str, id: &str, text: Option<&str>, reel: Option<&str>) -> Value {
+    let attachments: Vec<Value> = reel
+        .map(|caption| {
+            json!({"type": "ig_reel", "payload": {"title": caption, "reel_video_id": id,
+                "url": "https://lookaside.fbsbx.com/ig_messaging_cdn/?asset_id=1"}})
+        })
+        .into_iter()
+        .collect();
+    json!({"id": id, "conversationId": "c1", "accountId": "acc", "platform": "instagram",
+        "direction": "incoming", "message": text, "senderId": sender, "attachments": attachments})
+}
+
+#[tokio::test]
+async fn a_stranger_joins_by_writing_until_there_is_no_room() {
+    let h = on_zernio();
+    let say = async |message: Value| {
+        let answer = h.request(zernio_request(message, ZERNIO_KEY)).await;
+        assert_eq!(answer.status, StatusCode::OK);
+        h.app.flush_deliveries().await;
+        h.messenger.take()
+    };
+    let said = say(from("777", "a1", Some("hi there"), None)).await;
+    assert!(said[0].starts_with("I'm gotcha."), "{said:?}");
+    let said = say(from("777", "a2", None, Some("best momos in delhi"))).await;
+    assert!(said[0].starts_with("Saved #1, processing."), "{said:?}");
+    let filed = h.work().await;
+    assert!(filed[0].starts_with("Filed #1 food"), "{filed:?}");
+    for (id, words) in [
+        ("a3", "momos"),
+        ("a4", "/find momos"),
+        ("a5", "search momos"),
+    ] {
+        let said = say(from("777", id, Some(words), None)).await;
+        assert!(said[0].contains("#1 food"), "{words}: {said:?}");
+    }
+    assert_eq!(say(from("777", "a6", Some("hi"), None)).await.len(), 1);
+
+    // One place, and it is taken.
+    let said = say(from("888", "b1", None, Some("goa beach"))).await;
+    assert!(said[0].contains("gotcha.moyst.dev/join"), "{said:?}");
+    assert!(
+        say(from("888", "b2", Some("hello?"), None))
+            .await
+            .is_empty()
+    );
+    assert_eq!(
+        (h.total(), h.stored("888")),
+        (1, 0),
+        "nothing of theirs is kept"
+    );
+    say(from("777", "a7", Some("forget me yes"), None)).await;
+    let said = say(from("888", "b3", None, Some("goa beach"))).await;
+    assert!(said[0].starts_with("Saved #2"), "{said:?}");
+    assert!(said[0].contains("You're in."), "{said:?}");
+}
+
+#[tokio::test]
+async fn unsigned_messages_by_zernio_are_refused() {
+    let h = on_zernio();
+    let message = || from("777", "a1", Some("hi"), None);
+    let forged = h.request(zernio_request(message(), "sk_other")).await;
+    assert_eq!(forged.status, StatusCode::UNAUTHORIZED);
+    let bare = Request::post("/webhook/zernio")
+        .body(Body::from("{}"))
+        .unwrap();
+    assert_eq!(h.request(bare).await.status, StatusCode::UNAUTHORIZED);
+    let mut other = message();
+    other["accountId"] = json!("another account");
+    let ignored = h.request(zernio_request(other, ZERNIO_KEY)).await;
+    assert_eq!(ignored.status, StatusCode::OK);
+    h.app.flush_deliveries().await;
+    assert!(h.messenger.take().is_empty());
+    // Meta's own door is shut when it is not in use.
+    assert_eq!(
+        h.post("{}".into(), Some(sign("{}"))).await,
+        StatusCode::NOT_FOUND
+    );
 }

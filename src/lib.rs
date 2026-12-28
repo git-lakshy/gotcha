@@ -14,3 +14,4 @@ pub mod routes;
 pub mod search;
 pub mod transcribe;
 pub mod types;
+pub mod zernio;

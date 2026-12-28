@@ -111,8 +111,15 @@ CREATE UNIQUE INDEX reels_source_url ON reels (sender_id, source_url)
     WHERE source_url IS NOT NULL;
 ";
 
+// Everyone who has written to the bot. The first message is the sign-up.
+const V5: &str = "
+CREATE TABLE people (sender_id TEXT PRIMARY KEY, joined_at INTEGER NOT NULL);
+INSERT INTO people (sender_id, joined_at)
+    SELECT sender_id, MIN(created_at) FROM reels WHERE sender_id != 'cli' GROUP BY sender_id;
+";
+
 /// Append only; never edit a released entry.
-const MIGRATIONS: &[&str] = &[V1, V2, V3, V4];
+const MIGRATIONS: &[&str] = &[V1, V2, V3, V4, V5];
 
 pub(super) fn migrate(conn: &mut Connection) -> anyhow::Result<()> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;

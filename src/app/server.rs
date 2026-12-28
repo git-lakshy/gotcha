@@ -15,7 +15,7 @@ use axum::{
     http::{HeaderMap, HeaderValue, Method, StatusCode, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
-    routing::get,
+    routing::{get, post},
 };
 use hyper::server::conn::http1;
 use hyper_util::{
@@ -32,7 +32,11 @@ use tokio::{
     time::Sleep,
 };
 
-use crate::{instagram::verify_signature, types::now};
+use crate::{
+    instagram::verify_signature,
+    types::now,
+    zernio::{self, Delivery},
+};
 
 use super::{App, api, blocking, bot, files, web};
 
@@ -84,11 +88,16 @@ pub fn router(app: Arc<App>) -> Router {
         reading: Arc::new(Semaphore::new(WEBHOOK_READS)),
         working: Arc::new(Semaphore::new(WEBHOOK_CONCURRENCY)),
     };
+    let zernio_gates = gates.clone();
     let webhook = Router::new()
         .route(
             "/webhook",
             get(verify_webhook)
                 .post(move |state, request| receive_webhook(state, request, gates.clone())),
+        )
+        .route(
+            "/webhook/zernio",
+            post(move |state, request| receive_zernio(state, request, zernio_gates.clone())),
         )
         .layer(DefaultBodyLimit::max(MAX_WEBHOOK_BYTES));
     let streams = Arc::new(Semaphore::new(MEDIA_STREAMS));
@@ -232,20 +241,82 @@ async fn receive_webhook(
     let Some(signature) = signature_header(request.headers()) else {
         return StatusCode::UNAUTHORIZED.into_response();
     };
-    let Ok(reading) = gates.reading.try_acquire() else {
-        return StatusCode::SERVICE_UNAVAILABLE.into_response();
-    };
-    let read = tokio::time::timeout(WEBHOOK_READ_TIMEOUT, Bytes::from_request(request, &()));
-    let body = match read.await {
-        Ok(Ok(body)) => body,
-        Ok(Err(rejection)) => return rejection.into_response(),
-        Err(_) => return StatusCode::REQUEST_TIMEOUT.into_response(),
+    let (body, reading) = match read_webhook(request, &gates).await {
+        Ok(read) => read,
+        Err(refusal) => return refusal,
     };
     let secret = instagram.app_secret.expose().as_bytes();
     if !verify_signature(secret, Some(&signature), &body) {
         return StatusCode::UNAUTHORIZED.into_response();
     }
     drop(reading);
+    store_webhook(app, body, &gates).await
+}
+
+async fn read_webhook(
+    request: Request,
+    gates: &WebhookGates,
+) -> Result<(Bytes, OwnedSemaphorePermit), Response> {
+    let Ok(reading) = Arc::clone(&gates.reading).try_acquire_owned() else {
+        return Err(StatusCode::SERVICE_UNAVAILABLE.into_response());
+    };
+    let read = tokio::time::timeout(WEBHOOK_READ_TIMEOUT, Bytes::from_request(request, &()));
+    match read.await {
+        Ok(Ok(body)) => Ok((body, reading)),
+        Ok(Err(rejection)) => Err(rejection.into_response()),
+        Err(_) => Err(StatusCode::REQUEST_TIMEOUT.into_response()),
+    }
+}
+
+/// The same for messages that come by way of Zernio.
+async fn receive_zernio(
+    State(app): State<Arc<App>>,
+    request: Request,
+    gates: WebhookGates,
+) -> Response {
+    let (Some(config), Some(client)) = (&app.config.zernio, &app.services.zernio) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let [Some(id), Some(sent_at), Some(signature)] =
+        ["webhook-id", "webhook-timestamp", "webhook-signature"].map(|name| {
+            let value = request.headers().get(name)?.to_str().ok()?;
+            Some(value.to_string())
+        })
+    else {
+        return StatusCode::UNAUTHORIZED.into_response();
+    };
+    let (body, reading) = match read_webhook(request, &gates).await {
+        Ok(read) => read,
+        Err(refusal) => return refusal,
+    };
+    if !zernio::verify(&config.api_key, &id, &sent_at, &signature, &body) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    drop(reading);
+    let message = match zernio::translate(&body, config.account_id.as_deref()) {
+        Ok(Delivery::Message(message)) => message,
+        Ok(Delivery::CutShort {
+            conversation,
+            message,
+            sender,
+        }) => match client.fetch(&conversation, &message, &sender).await {
+            Ok(Some(message)) => message,
+            Ok(None) => {
+                tracing::warn!("a long message could not be found again");
+                return "OK".into_response();
+            }
+            Err(e) => {
+                tracing::warn!(error = %app.redact(e), "could not fetch a long message");
+                return StatusCode::SERVICE_UNAVAILABLE.into_response();
+            }
+        },
+        Ok(Delivery::Other) => return "OK".into_response(),
+        Err(_) => return StatusCode::BAD_REQUEST.into_response(),
+    };
+    store_webhook(app, message.to_string().into(), &gates).await
+}
+
+async fn store_webhook(app: Arc<App>, body: Bytes, gates: &WebhookGates) -> Response {
     let Ok(working) = Arc::clone(&gates.working).try_acquire_owned() else {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
@@ -510,6 +581,7 @@ mod tests {
         let config = Config::from_lookup(|k| (k == "DATA_DIR").then(|| data.clone())).unwrap();
         let services = Services {
             messenger: None,
+            zernio: None,
             fetcher: Arc::new(Downloader::new(&config.media_hosts, 1024).unwrap()),
             opener: None,
             routes: crate::routes::build_routes(&config).unwrap(),

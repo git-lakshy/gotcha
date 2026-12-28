@@ -25,7 +25,7 @@ use tokio::{
 
 use crate::{
     config::Config, db::Db, download::Fetcher, extract::Extractor, instagram::Messenger,
-    open::LinkOpener, routes::Route,
+    open::LinkOpener, routes::Route, zernio::Zernio,
 };
 
 pub const LIST_PAGE: u32 = 200;
@@ -33,6 +33,8 @@ pub const LIST_PAGE: u32 = 200;
 pub struct Services {
     /// Absent when Instagram is not configured; replies are then dropped.
     pub messenger: Option<Arc<dyn Messenger>>,
+    /// Set when messages come by way of Zernio.
+    pub zernio: Option<Arc<Zernio>>,
     pub fetcher: Arc<dyn Fetcher>,
     /// Absent when links are not to be opened; they are then kept as links.
     pub opener: Option<Arc<dyn LinkOpener>>,
@@ -86,14 +88,9 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 impl App {
     pub fn new(config: Config, db: Db, services: Services) -> Arc<Self> {
-        let signer = config
-            .instagram
-            .as_ref()
-            .map(|ig| signing::MediaSigner::new(ig.app_secret.expose().as_bytes()));
-        let sessions = config
-            .instagram
-            .as_ref()
-            .map(|ig| signing::SessionSigner::new(ig.app_secret.expose().as_bytes()));
+        let secret = config.signing_secret().map(|s| s.expose().as_bytes());
+        let signer = secret.map(signing::MediaSigner::new);
+        let sessions = secret.map(signing::SessionSigner::new);
         Arc::new(Self {
             config,
             db,
@@ -139,6 +136,7 @@ impl App {
             .chain(c.llm_api_key.iter())
             .chain(c.workers_ai.iter().map(|w| &w.token))
             .chain(c.gemini.iter().map(|g| &g.api_key))
+            .chain(c.zernio.iter().map(|z| &z.api_key))
         {
             let secret = secret.expose();
             if secret.len() >= 8 {

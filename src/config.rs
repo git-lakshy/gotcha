@@ -70,6 +70,15 @@ pub struct GeminiConfig {
     pub model: String,
 }
 
+/// Messages by way of Zernio's Meta app instead of one of our own.
+#[derive(Debug, Clone)]
+pub struct ZernioConfig {
+    pub api_key: Secret,
+    /// The Instagram account the bot speaks for. Without it nobody is answered.
+    pub account_id: Option<String>,
+    pub base_url: String,
+}
+
 #[derive(Debug, Clone)]
 pub struct Config {
     pub data_dir: PathBuf,
@@ -82,6 +91,8 @@ pub struct Config {
     pub open_signup: bool,
     /// Reels a day from one person who is not in `allowed_senders`.
     pub daily_limit: u32,
+    /// How many people may join by themselves, `allowed_senders` not counted.
+    pub max_people: u32,
     /// Look up the video behind a pasted Instagram link.
     pub open_links: bool,
     /// All of them work at the same time and stand in for each other.
@@ -101,6 +112,7 @@ pub struct Config {
     pub max_video_bytes: u64,
     pub media_hosts: Vec<String>,
     pub instagram: Option<InstagramConfig>,
+    pub zernio: Option<ZernioConfig>,
 }
 
 const MIN_API_TOKEN_LEN: usize = 32;
@@ -221,6 +233,17 @@ impl Config {
             _ => bail!("set all of IG_APP_SECRET, IG_VERIFY_TOKEN and IG_ACCESS_TOKEN, or none"),
         };
 
+        let zernio = get("ZERNIO_API_KEY").map(|key| ZernioConfig {
+            api_key: Secret(key),
+            account_id: get("ZERNIO_ACCOUNT_ID"),
+            base_url: get("ZERNIO_BASE_URL")
+                .map(trim_slash)
+                .unwrap_or_else(|| "https://api.zernio.com/v2".into()),
+        });
+        if zernio.is_some() && instagram.is_some() {
+            bail!("set either ZERNIO_API_KEY or the IG_ settings, not both");
+        }
+
         let public_base_url = get("PUBLIC_BASE_URL").map(trim_slash);
         if let Some(u) = &public_base_url {
             let parsed = url::Url::parse(u).context("PUBLIC_BASE_URL is not a URL")?;
@@ -267,8 +290,12 @@ impl Config {
                 .collect(),
             open_signup: flag("OPEN_SIGNUP", false)?,
             daily_limit: match get("DAILY_LIMIT") {
-                None => 50,
+                None => 20,
                 Some(v) => v.parse().context("DAILY_LIMIT must be a number")?,
+            },
+            max_people: match get("MAX_PEOPLE") {
+                None => 50,
+                Some(v) => v.parse().context("MAX_PEOPLE must be a number")?,
             },
             open_links: flag("OPEN_LINKS", true)?,
             llm_model: get("LLM_MODEL").unwrap_or_else(|| "claude-haiku-5-5".into()),
@@ -289,11 +316,20 @@ impl Config {
             max_video_bytes: max_video_mb * 1024 * 1024,
             media_hosts,
             instagram,
+            zernio,
         })
     }
 }
 
 impl Config {
+    /// What links handed out by the server are signed with.
+    pub fn signing_secret(&self) -> Option<&Secret> {
+        self.instagram
+            .as_ref()
+            .map(|i| &i.app_secret)
+            .or(self.zernio.as_ref().map(|z| &z.api_key))
+    }
+
     /// Whether this person may use the bot at all.
     pub fn allows(&self, sender: &str) -> bool {
         self.open_signup || self.allowed_senders.contains(sender)

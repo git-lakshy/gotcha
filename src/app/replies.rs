@@ -17,7 +17,7 @@ const MAX_LINK_BYTES: usize = 200;
 const SUMMARY_BYTES: usize = 100;
 const MORE: &str = "More not shown; add words to narrow it down.";
 
-pub const HELP: &str = "Share a reel with me and I file it. Then type what you remember, like chowmein or goa beach.\n\
+pub const HELP: &str = "Share a reel with me and I file it. To find it, type what you remember, like chowmein or goa beach.\n\
 recent: latest saves\n\
 food, travel, shopping, fitness, tech, learning, entertainment, other\n\
 missed: the ones I could not place\n\
@@ -29,8 +29,18 @@ stats\n\
 web: see it all on a page\n\
 forget me: delete everything you saved";
 
-pub const WELCOME: &str = "Nothing saved yet. Share a reel with me: I watch it, note what and where it is, \
-and find it again when you type what you remember.";
+pub const WELCOME: &str = "I'm gotcha. Share a reel with me: I watch it, note what and where it is, and \
+keep it for you alone. Later, type what you remember, like momos or that waterfall, and I find it.\n\
+There is nothing to sign up for. Your first reel gets you in.";
+
+/// Added to the reply to somebody's first reel.
+pub const JOINED: &str =
+    "You're in. Once it's filed, type anything you remember about it and I find it again.";
+
+pub const HELLO: &str = "Hi. Type what you remember about a reel, or share a new one.";
+
+pub const FULL: &str = "gotcha is full for now, so I can't keep this. Leave your email at \
+https://gotcha.moyst.dev/join and I'll write when there is room.";
 
 pub const NO_WEB: &str =
     "The web page is not set up: the server needs PUBLIC_BASE_URL. Try recent instead.";

@@ -29,6 +29,7 @@ use reel_bot::{
     search::SearchQuery,
     transcribe::build_transcriber,
     types::{Category, NewReel, ReelStatus, now, truncate},
+    zernio::Zernio,
 };
 
 const DB_FILE: &str = "reel-bot.db";
@@ -73,7 +74,7 @@ enum Command {
     Delete { id: i64 },
     /// Run a stored reel through processing again.
     Reprocess { id: i64 },
-    /// Subscribe the Instagram account to message webhooks.
+    /// Have messages to the Instagram account delivered to this server.
     Subscribe,
     /// List the people on the waitlist, or take one off.
     Waitlist {
@@ -81,7 +82,9 @@ enum Command {
         #[arg(long)]
         remove: Option<String>,
     },
-    /// Print the Instagram account id behind the access token.
+    /// List the people who joined, and how much each keeps.
+    People,
+    /// Print the id of the connected Instagram account.
     Whoami,
     /// Check configuration and tools.
     Doctor,
@@ -203,6 +206,36 @@ async fn run(command: Command) -> anyhow::Result<()> {
             let app = build_app(config, db, client)?;
             run_reel(&app, id).await
         }
+        Command::People => {
+            let people = open_store(&config)?.people()?;
+            println!("{} of {} places taken", people.len(), config.max_people);
+            for (sender, joined, reels) in people {
+                let days = (now() - joined) / 86_400;
+                println!("{sender}  {reels} reels, joined {days} days ago");
+            }
+            Ok(())
+        }
+        Command::Subscribe if config.zernio.is_some() => {
+            let zernio = zernio_client(&config)?.context("Zernio is not configured")?;
+            let base = config
+                .public_base_url
+                .as_deref()
+                .context("set PUBLIC_BASE_URL first: messages are delivered to it")?;
+            zernio.subscribe(base).await?;
+            println!("messages will be delivered to {base}/webhook/zernio");
+            Ok(())
+        }
+        Command::Whoami if config.zernio.is_some() => {
+            let zernio = zernio_client(&config)?.context("Zernio is not configured")?;
+            let accounts = zernio.accounts().await?;
+            if accounts.is_empty() {
+                bail!("no Instagram account is connected at Zernio yet");
+            }
+            for (id, name) in accounts {
+                println!("@{name}: ZERNIO_ACCOUNT_ID={id}");
+            }
+            Ok(())
+        }
         Command::Subscribe => {
             let db = open_store(&config)?;
             let client = instagram_client(&config, &db)?.context("Instagram is not configured")?;
@@ -249,6 +282,14 @@ fn open_store(config: &Config) -> anyhow::Result<Db> {
     Db::open(&config.data_dir.join(DB_FILE))
 }
 
+fn zernio_client(config: &Config) -> anyhow::Result<Option<Arc<Zernio>>> {
+    config
+        .zernio
+        .as_ref()
+        .map(|z| Zernio::new(z).map(Arc::new))
+        .transpose()
+}
+
 fn instagram_client(config: &Config, db: &Db) -> anyhow::Result<Option<Arc<InstagramClient>>> {
     let Some(instagram) = &config.instagram else {
         return Ok(None);
@@ -266,8 +307,12 @@ fn build_services(
     config: &Config,
     client: Option<Arc<InstagramClient>>,
 ) -> anyhow::Result<Services> {
+    let zernio = zernio_client(config)?;
     Ok(Services {
-        messenger: client.map(|c| c as Arc<dyn Messenger>),
+        messenger: client
+            .map(|c| c as Arc<dyn Messenger>)
+            .or(zernio.clone().map(|z| z as Arc<dyn Messenger>)),
+        zernio,
         fetcher: Arc::new(Downloader::new(
             &config.media_hosts,
             config.max_video_bytes,
@@ -330,10 +375,14 @@ fn shutdown_signal() -> anyhow::Result<watch::Receiver<bool>> {
 }
 
 fn warn_about_gaps(config: &Config) {
-    if config.instagram.is_none() {
-        tracing::warn!(
-            "INSTAGRAM IS NOT CONFIGURED: no webhooks or replies. Set IG_APP_SECRET, IG_VERIFY_TOKEN and IG_ACCESS_TOKEN."
-        );
+    match &config.zernio {
+        Some(z) if z.account_id.is_none() => tracing::warn!(
+            "ZERNIO_ACCOUNT_ID IS NOT SET: nobody is answered. Run whoami to see the id."
+        ),
+        None if config.instagram.is_none() => tracing::warn!(
+            "INSTAGRAM IS NOT CONNECTED: no messages in or out. Set ZERNIO_API_KEY and ZERNIO_ACCOUNT_ID, or the IG_ settings of your own Meta app."
+        ),
+        _ => {}
     }
     if config.providers == [LlmProvider::Heuristic] {
         tracing::warn!(
@@ -699,6 +748,16 @@ async fn doctor() -> anyhow::Result<()> {
         );
     }
     match &config.instagram {
+        _ if config.zernio.is_some() => {
+            let account = config.zernio.as_ref().and_then(|z| z.account_id.as_deref());
+            report(
+                account.is_some(),
+                "instagram",
+                account.map_or("ZERNIO_ACCOUNT_ID not set (run whoami)".into(), |id| {
+                    format!("by way of Zernio, account {id}")
+                }),
+            );
+        }
         Some(i) => {
             report(
                 true,
@@ -717,7 +776,7 @@ async fn doctor() -> anyhow::Result<()> {
             report(
                 false,
                 "instagram",
-                "IG_APP_SECRET, IG_VERIFY_TOKEN and IG_ACCESS_TOKEN not set",
+                "not connected: set ZERNIO_API_KEY (no Meta app needed), or the IG_ settings",
             );
         }
     }
@@ -725,7 +784,10 @@ async fn doctor() -> anyhow::Result<()> {
         config.open_signup || !config.allowed_senders.is_empty(),
         "people",
         if config.open_signup {
-            format!("open to everyone, {} reels a day each", config.daily_limit)
+            format!(
+                "open to the first {}, {} reels a day each",
+                config.max_people, config.daily_limit
+            )
         } else {
             format!("{} in ALLOWED_SENDER_IDS", config.allowed_senders.len())
         },

@@ -355,7 +355,7 @@ fn scrub(message: &str, token: &Secret) -> String {
     truncate(&words.join(" "), 300).to_owned()
 }
 
-fn split_message(text: &str) -> Vec<String> {
+pub(crate) fn split_message(text: &str) -> Vec<String> {
     let mut rest = text.trim();
     let mut parts = Vec::new();
     while !rest.is_empty() {
