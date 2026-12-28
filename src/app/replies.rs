@@ -4,7 +4,7 @@
 use crate::{
     db::Stats,
     instagram::Card,
-    types::{Reel, ReelStatus},
+    types::{Category, Reel, ReelStatus},
 };
 
 use super::{
@@ -108,10 +108,6 @@ pub fn web_link(base: &str, token: &str) -> String {
 
 pub const UNSUPPORTED: &str =
     "Unable to save that. Share a reel with me, or paste its Instagram link.";
-
-pub fn note_full(id: i64) -> String {
-    format!("Unable to add that: the note of #{id} is full.")
-}
 
 pub fn daily_limit(limit: u32) -> String {
     format!(
@@ -302,6 +298,46 @@ pub fn places(reels: &[Reel]) -> String {
     out
 }
 
+/// What became of a reel: the one message about saving it. The `first` one of a
+/// person comes with how to find it.
+pub fn processed(reel: &Reel, caption_only: bool, first: bool) -> String {
+    if reel.category == Category::Missed {
+        return format!(
+            "Saved, but I couldn't tell what #{0} is about. To file it, type recat {0} and a category, like food.",
+            reel.id
+        );
+    }
+    let mut out = format!(
+        "Saved: {}\nFiled in {}, #{}",
+        title(reel),
+        reel.category.label(),
+        reel.id
+    );
+    if caption_only {
+        out.push_str("\n\nI couldn't watch the video, so this is from its words only.");
+    }
+    if first {
+        out.push_str(&format!(
+            "\n\nTo get it back, type find and what you remember, like find {}.",
+            example(reel)
+        ));
+    }
+    ellipsize(&out, MAX_REPLY_BYTES)
+}
+
+pub fn put_off(id: i64) -> String {
+    format!(
+        "Saved #{id}. I've watched all the videos I can for today, so I'll file it within a day."
+    )
+}
+
+/// For a link that stays unopened (`OPEN_LINKS`) and came without words.
+pub fn link_only(id: i64) -> String {
+    format!(
+        "Saved #{id}, but only its link: I can't open it. Send it again with a few words (what, where) to find it later."
+    )
+}
+
 pub fn gave_up(reel: &Reel) -> String {
     let which = match link_of(reel) {
         Some(link) => format!("Unable to save this reel:\n{link}\n\n"),
@@ -315,7 +351,7 @@ pub fn gave_up(reel: &Reel) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::types::{Category, Place};
+    use crate::types::Place;
 
     fn reel(id: i64, summary: &str, url: Option<&str>) -> Reel {
         Reel {
@@ -359,6 +395,7 @@ mod tests {
             list("Results:", 5, &reels[..PAGE], true),
             info(&reels[0], 1_000_000),
             places(&reels),
+            processed(&reels[0], true, true),
             gave_up(&reels[0]),
             hello(Some(&reels[0]), false),
             hello(None, false),

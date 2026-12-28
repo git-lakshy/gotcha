@@ -379,15 +379,6 @@ impl Harness {
         self.messenger.take()
     }
 
-    /// Works off the queue, which says nothing, and returns the reel it filed.
-    async fn file(&self, id: i64) -> reel_bot::types::Reel {
-        let said = self.work().await;
-        assert!(said.is_empty(), "saving is silent: {said:?}");
-        let reel = self.get(id);
-        assert_eq!(reel.status, ReelStatus::Ready);
-        reel
-    }
-
     async fn api(
         &self,
         method: &str,
@@ -422,8 +413,14 @@ async fn share_search_send_and_unsend() {
     let said = h
         .deliver(OWNER, reel("m1", "555", "Best chowmein in Delhi 🍜"))
         .await;
-    assert!(said.is_empty(), "{said:?}");
-    let stored = h.file(1).await;
+    assert!(said.is_empty(), "it answers when it is done: {said:?}");
+
+    let said = h.work().await;
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(said[0].contains("type find and"), "the first one: {said:?}");
+    assert!(said[0].contains("\nFiled in "), "{said:?}");
+    let stored = h.app.db.get_reel(1).unwrap().unwrap();
+    assert_eq!(stored.status, ReelStatus::Ready);
     assert_eq!(stored.video_path.as_deref(), Some("media/1.mp4"));
     assert!(h.data("media/1.mp4").is_file());
     assert!(h.data("thumbs/1.jpg").is_file());
@@ -436,12 +433,11 @@ async fn share_search_send_and_unsend() {
     );
     assert_eq!(h.total(), 1);
     // The same reel shared in a new message is recognised.
-    assert!(
+    assert_eq!(
         h.deliver(OWNER, reel("m2", "555", "Best chowmein in Delhi 🍜"))
-            .await
-            .is_empty()
+            .await,
+        ["Already saved as #1."]
     );
-    assert_eq!(h.total(), 1);
 
     let found = h.say("m3", "find chowmein").await;
     assert_eq!(found.len(), 1, "it has no lasting link: {found:?}");
@@ -720,9 +716,9 @@ async fn pasted_links_are_saved_but_never_fetched() {
         )
         .await;
     assert!(said.is_empty(), "{said:?}");
-    let stored = h.file(1).await;
-    assert_eq!(stored.category, Category::Food);
+    assert!(h.work().await[0].contains("\nFiled in food"));
     assert!(h.fetcher.urls.lock().unwrap().is_empty());
+    let stored = h.app.db.get_reel(1).unwrap().unwrap();
     assert_eq!(
         stored.source_url.as_deref(),
         Some("https://www.instagram.com/reel/AbC123/")
@@ -735,7 +731,15 @@ async fn pasted_links_are_saved_but_never_fetched() {
     );
 
     assert!(h.say("m3", "instagram.com/p/NoWords").await.is_empty());
-    h.file(2).await;
+    let said = h.work().await;
+    assert!(
+        said[0].starts_with("Saved #2, but only its link"),
+        "{said:?}"
+    );
+    assert_eq!(
+        h.app.db.get_reel(2).unwrap().unwrap().status,
+        ReelStatus::Ready
+    );
 }
 
 #[tokio::test]
@@ -767,7 +771,12 @@ async fn an_unreadable_video_is_filed_from_its_caption() {
 
     h.deliver(OWNER, reel("m1", "1", "gulab jamun recipe"))
         .await;
-    h.file(1).await;
+    let said = h.work().await;
+    assert!(said[0].contains("from its words only"), "{said:?}");
+    assert_eq!(
+        h.app.db.get_reel(1).unwrap().unwrap().status,
+        ReelStatus::Ready
+    );
     assert!(h.say("s1", "find jamun").await[0].contains("\n1. "));
 
     // With no words at all there is nothing to file.
@@ -842,7 +851,12 @@ impl Extractor for Refused {
 async fn keyword_rules_stand_in_for_a_failing_model() {
     let h = harness_with(|_| {}, |_| Arc::new(Refused));
     h.deliver(OWNER, reel("m1", "1", "street chowmein")).await;
-    h.file(1).await;
+    let said = h.work().await;
+    assert!(said[0].contains("\nFiled in "), "{said:?}");
+    assert_eq!(
+        h.app.db.get_reel(1).unwrap().unwrap().status,
+        ReelStatus::Ready
+    );
 }
 
 #[tokio::test]
@@ -861,9 +875,16 @@ async fn sharing_a_failed_reel_again_retries_it() {
     );
 
     assert!(h.deliver(OWNER, reel("m2", "7", "")).await.is_empty());
-    h.file(1).await;
-    assert!(h.deliver(OWNER, reel("m3", "7", "")).await.is_empty());
-    assert_eq!(h.total(), 1);
+    let said = h.work().await;
+    assert!(said[0].contains("what #1 is about"), "{said:?}");
+    assert_eq!(
+        h.app.db.get_reel(1).unwrap().unwrap().status,
+        ReelStatus::Ready
+    );
+    assert_eq!(
+        h.deliver(OWNER, reel("m3", "7", "")).await,
+        ["Already saved as #1."]
+    );
 }
 
 #[tokio::test]
@@ -950,7 +971,11 @@ async fn speech_is_searchable_and_its_loss_is_not_fatal() {
 
     let h = build_harness(|_| {}, |e| e, Arc::new(Hears(None)));
     h.deliver(OWNER, reel("m1", "1", "dessert")).await;
-    h.file(1).await;
+    assert!(h.work().await[0].contains("\nFiled in "));
+    assert_eq!(
+        h.app.db.get_reel(1).unwrap().unwrap().status,
+        ReelStatus::Ready
+    );
 }
 
 /// Unreachable on the first call; rejects one name; finds everything else.
@@ -1408,7 +1433,7 @@ async fn b1_words_sent_with_a_saved_link_are_added() {
     let said = h
         .say("m2", &format!("best momos majnu ka tila {link}"))
         .await;
-    assert!(said.is_empty(), "{said:?}");
+    assert_eq!(said, ["Added your note to #1."]);
     assert!(h.work().await.is_empty());
     assert_eq!(h.get(1).note, "best momos majnu ka tila");
     assert_eq!(h.get(1).status, ReelStatus::Ready);
@@ -1418,7 +1443,7 @@ async fn b1_words_sent_with_a_saved_link_are_added() {
     let said = h
         .say("m3", &format!("Best  MOMOS majnu ka tila {link}"))
         .await;
-    assert!(said.is_empty(), "{said:?}");
+    assert!(said[0].starts_with("Already saved as #1."), "{said:?}");
     assert_eq!(h.get(1).note, "best momos majnu ka tila");
 
     h.say("m4", &format!("go on a sunday {link}")).await;
@@ -1441,7 +1466,7 @@ async fn b1_words_sent_with_a_reshared_reel_are_added() {
     h.work().await;
     let mut again = reel("m2", "5", "weekend thali");
     again["text"] = json!("sharma ji ka dhaba jaipur");
-    assert!(h.deliver(OWNER, again).await.is_empty());
+    assert_eq!(h.deliver(OWNER, again).await, ["Added your note to #1."]);
     h.work().await;
     let stored = h.get(1);
     assert_eq!(stored.note, "sharma ji ka dhaba jaipur");
@@ -1469,7 +1494,7 @@ async fn b1_a_pasted_link_revives_a_failed_reel() {
 }
 
 #[tokio::test]
-async fn b2_a_crash_after_saving_is_finished_later() {
+async fn b2_the_filed_reply_survives_a_crash_after_saving() {
     let h = harness();
     h.deliver(OWNER, reel("m1", "555", "Best chowmein in Delhi"))
         .await;
@@ -1489,8 +1514,12 @@ async fn b2_a_crash_after_saving_is_finished_later() {
     };
     h.app.db.save_extraction(1, "", &extraction).unwrap();
     h.app.db.release_jobs().unwrap();
-    h.file(1).await;
-    assert!(!h.app.db.job_exists(1).unwrap());
+    let said = h.work().await;
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(said[0].contains("\nFiled in "), "{said:?}");
+    // Once only.
+    h.app.db.requeue(1).unwrap();
+    assert!(h.work().await.is_empty());
 }
 
 #[tokio::test]
@@ -1505,7 +1534,8 @@ async fn b3_a_revived_reel_downloads_its_media_again() {
 
     *h.fetcher.picture.lock().unwrap() = None;
     assert!(h.deliver(OWNER, reel("m2", "77", "")).await.is_empty());
-    h.file(1).await;
+    let said = h.work().await;
+    assert!(said[0].contains("what #1 is about"), "{said:?}");
     assert_eq!(h.fetcher.urls.lock().unwrap().len(), 2);
 }
 
@@ -1538,7 +1568,8 @@ async fn b5_media_on_an_unlisted_host_is_reported() {
         }}]})
     };
     h.deliver(OWNER, message("m1", "9", "nice momos")).await;
-    h.file(1).await;
+    let said = h.work().await;
+    assert!(said[0].contains("couldn't watch the video"), "{said:?}");
     assert!(h.fetcher.urls.lock().unwrap().is_empty());
 
     h.deliver(OWNER, message("m2", "10", "")).await;
@@ -1599,7 +1630,8 @@ async fn b16_a_requeued_reel_is_not_reported_as_failed() {
     let said = h.messenger.take();
     assert!(said.is_empty(), "{said:?}");
     // The new job still runs and reports.
-    h.file(1).await;
+    let said = h.work().await;
+    assert!(said[0].contains("what #1 is about"), "{said:?}");
 }
 
 /// Runs the binary with nothing from the caller's environment.
@@ -1798,7 +1830,8 @@ async fn b10_a_running_job_does_not_write_back_unsent_words() {
     }));
     assert!(worker::run_one(&h.app, 0).await.unwrap());
     assert!(!format!("{:?}", h.get(1)).contains("zebraword"));
-    h.file(1).await;
+    let said = h.work().await;
+    assert!(said[0].contains("what #1 is about"), "{said:?}");
     assert!(!format!("{:?}", h.get(1)).contains("zebraword"));
 }
 
@@ -2154,7 +2187,9 @@ async fn a_pasted_link_is_opened_and_its_video_watched() {
     }));
     let link = "https://www.instagram.com/reel/AbC123/";
     assert!(h.say("m1", link).await.is_empty());
-    assert_eq!(h.file(1).await.category, Category::Travel);
+    let said = h.work().await;
+    assert!(said[0].contains("\nFiled in travel"), "{said:?}");
+    assert!(!said[0].contains("from its words only"), "{said:?}");
     assert_eq!(*h.opener.links.lock().unwrap(), [link]);
     let seen = eyes.seen.lock().unwrap().clone();
     assert!(seen[0].0 > 1, "several frames were looked at: {seen:?}");
@@ -2204,7 +2239,9 @@ async fn what_cannot_be_placed_is_missed_until_it_is_moved() {
     assert_eq!(h.get(1).category, Category::Missed);
     // Watched, but it says nothing.
     h.deliver(OWNER, reel("m2", "2", "")).await;
-    assert_eq!(h.file(2).await.category, Category::Missed);
+    let said = h.work().await;
+    assert!(said[0].contains("recat 2"), "{said:?}");
+    assert_eq!(h.get(2).status, ReelStatus::Ready);
 
     let list = h.say("a1", "missed this").await;
     assert!(
@@ -2302,12 +2339,19 @@ async fn a_used_up_allowance_puts_reels_off_instead_of_guessing() {
     let h = harness_with(|_| {}, |_| Arc::new(UsedUp(Mutex::new(8))));
     h.deliver(OWNER, reel("m1", "1", "best chowmein")).await;
     // More often than a failing job may be tried.
-    for _ in 0..8 {
+    for i in 0..8 {
         assert!(worker::run_one(&h.app, 0).await.unwrap());
-        assert!(h.messenger.take().is_empty());
+        let said = h.messenger.take();
+        if i == 0 {
+            assert!(said[0].contains("within a day"), "{said:?}");
+        } else {
+            assert!(said.is_empty(), "told once: {said:?}");
+        }
         assert_eq!(h.get(1).status, ReelStatus::Pending);
     }
-    assert_eq!(h.file(1).await.summary, "seen the next day");
+    let said = h.work().await;
+    assert!(said[0].contains("\nFiled in "), "{said:?}");
+    assert_eq!(h.get(1).summary, "seen the next day");
     assert_eq!(h.fetcher.urls.lock().unwrap().len(), 1, "downloaded once");
 }
 
@@ -2379,7 +2423,10 @@ async fn a_used_up_model_is_left_alone_while_the_other_works() {
         h.deliver(OWNER, reel(&format!("m{i}"), &format!("{i}"), "momos"))
             .await;
     }
-    assert_eq!(h.file(3).await.summary, "seen by b");
+    let said = h.work().await;
+    assert_eq!(said.len(), 3, "{said:?}");
+    assert!(said.iter().all(|s| s.contains("\nFiled in ")), "{said:?}");
+    assert_eq!(h.get(3).summary, "seen by b");
     assert_eq!(*asked.lock().unwrap(), ["a", "b", "b", "b"]);
 }
 
@@ -2387,7 +2434,8 @@ async fn a_used_up_model_is_left_alone_while_the_other_works() {
 async fn a_reel_waits_only_when_every_model_is_used_up() {
     let (h, _) = two_models(used_up, used_up, None);
     h.deliver(OWNER, reel("m1", "1", "momos")).await;
-    assert!(h.work().await.is_empty());
+    let said = h.work().await;
+    assert!(said[0].contains("within a day"), "{said:?}");
     assert_eq!(h.get(1).status, ReelStatus::Pending);
     assert!(
         h.app
@@ -2410,7 +2458,9 @@ async fn a_model_that_fails_is_covered_at_once() {
     let down = || Some(StageError::transient(std::io::Error::other("503")));
     let (h, _) = two_models(down, || None, None);
     h.deliver(OWNER, reel("m1", "1", "momos")).await;
-    assert_eq!(h.file(1).await.summary, "seen by b");
+    let said = h.work().await;
+    assert!(said[0].contains("\nFiled in food"), "{said:?}");
+    assert_eq!(h.get(1).summary, "seen by b");
 }
 
 #[tokio::test]
@@ -2526,7 +2576,8 @@ async fn a_stranger_joins_by_writing_until_there_is_no_room() {
     );
     let said = say(from("777", "a2", None, Some("best momos in delhi"))).await;
     assert!(said.is_empty(), "{said:?}");
-    assert_eq!(h.file(1).await.category, Category::Food);
+    let filed = h.work().await;
+    assert!(filed[0].contains("\nFiled in food"), "{filed:?}");
     for (id, words) in [
         ("a3", "Find momos"),
         ("a4", "/find momos"),
@@ -2553,7 +2604,7 @@ async fn a_stranger_joins_by_writing_until_there_is_no_room() {
     say(from("777", "a7", Some("forget me yes"), None)).await;
     let said = say(from("888", "b3", None, Some("goa beach"))).await;
     assert!(said.is_empty(), "{said:?}");
-    h.file(2).await;
+    assert!(h.work().await[0].contains("type find and"));
 }
 
 #[tokio::test]
@@ -2841,7 +2892,8 @@ async fn every_picture_of_a_pasted_post_is_looked_at() {
         caption: "Three places".into(),
     }));
     h.say("m1", "https://www.instagram.com/p/AbC123/").await;
-    h.file(1).await;
+    let said = h.work().await;
+    assert!(said[0].contains("\nFiled in travel"), "{said:?}");
     assert_eq!(*h.fetcher.urls.lock().unwrap(), [at(1), at(2), at(4)]);
     assert_eq!(eyes.seen.lock().unwrap()[0].0, 3);
     assert!(!h.data("media/1.part").exists());
