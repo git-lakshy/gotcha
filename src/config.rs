@@ -91,6 +91,8 @@ pub struct Config {
     pub open_signup: bool,
     /// Where people who are not in are sent. Without it they get no reply.
     pub waitlist_url: Option<String>,
+    /// The bot's own account, like `@name`. Greetings ask people to follow it.
+    pub username: Option<String>,
     /// Reels a day from one person who is not in `allowed_senders`.
     pub daily_limit: u32,
     /// How many people may join by themselves, `allowed_senders` not counted.
@@ -261,6 +263,14 @@ impl Config {
             bail!("WAITLIST_URL must be an https URL");
         }
 
+        let username = get("BOT_USERNAME").map(|name| format!("@{}", name.trim_start_matches('@')));
+        if let Some(name) = &username {
+            let allowed = |b: u8| b.is_ascii_alphanumeric() || b"._".contains(&b);
+            if !(2..=31).contains(&name.len()) || !name.bytes().skip(1).all(allowed) {
+                bail!("BOT_USERNAME must be an Instagram username, like my.bot");
+            }
+        }
+
         let max_video_mb: u64 = match get("MAX_VIDEO_MB") {
             None => 100,
             Some(v) => v.parse().context("MAX_VIDEO_MB must be a number")?,
@@ -298,6 +308,7 @@ impl Config {
                 .collect(),
             open_signup: flag("OPEN_SIGNUP", false)?,
             waitlist_url,
+            username,
             daily_limit: match get("DAILY_LIMIT") {
                 None => 20,
                 Some(v) => v.parse().context("DAILY_LIMIT must be a number")?,
@@ -401,6 +412,11 @@ mod tests {
         let c = load(&[&both[..], &[("LLM_PROVIDER", " Gemini ")]].concat()).unwrap();
         assert_eq!(c.providers, [LlmProvider::Gemini]);
         assert!(load(&[("DAILY_LIMIT", "-1")]).is_err());
+        assert!(load(&[("BOT_USERNAME", "https://x.example")]).is_err());
+        for name in ["my.bot", "@my.bot"] {
+            let c = load(&[("BOT_USERNAME", name)]).unwrap();
+            assert_eq!(c.username.as_deref(), Some("@my.bot"));
+        }
     }
 
     #[test]

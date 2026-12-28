@@ -2,7 +2,6 @@ name: ci
 
 on:
   push:
-    branches: [main]
   pull_request:
 
 permissions:
@@ -43,6 +42,15 @@ jobs:
       # Locked down as in compose.yaml.
       - run: docker run --rm --read-only --tmpfs /tmp --cap-drop ALL gotcha reel-bot doctor
       - run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      # The backup and restore of docs/server.md.
+      - run: |
+          cp .env.example .env
+          docker compose run --rm -T bot reel-bot people
+          docker compose run --rm -T bot tar -C /data -czf - . > backup.tar.gz
+          docker compose down --volumes
+          docker compose run --rm -T bot tar -C /data -xzf - < backup.tar.gz
+          docker compose run --rm -T bot test -s reel-bot.db
+          docker compose --profile tunnel config --quiet
       # Its ffmpeg is cut down, so every kind of file has to pass through it.
       - run: scripts/check-image.sh
       - run: docker save gotcha | gzip > gotcha-${{ matrix.arch }}.tar.gz

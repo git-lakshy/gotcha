@@ -109,8 +109,10 @@ impl App {
         followers.insert(person.to_string());
     }
 
-    fn follows(&self, person: &str) -> bool {
-        lock(&self.followers).contains(person)
+    /// The account to ask this person to follow, unless they do already.
+    fn to_follow(&self, person: &str) -> Option<&str> {
+        let account = self.config.username.as_deref()?;
+        (!lock(&self.followers).contains(person)).then_some(account)
     }
 
     pub fn new(config: Config, db: Db, services: Services) -> Arc<Self> {

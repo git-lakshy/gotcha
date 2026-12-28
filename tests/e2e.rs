@@ -212,6 +212,7 @@ fn settings(data: &Path) -> Vec<(&'static str, String)> {
         ("LLM_PROVIDER", "heuristic".into()),
         ("GEOCODER", "false".into()),
         ("OPEN_LINKS", "false".into()),
+        ("BOT_USERNAME", "my.bot".into()),
     ]
 }
 
@@ -2516,7 +2517,7 @@ async fn a_reel_queued_again_waits_for_the_worker_on_it() {
 }
 
 const ZERNIO_KEY: &str = "sk_test_0123456789";
-const WAITLIST: &str = "https://gotcha.moyst.dev/join";
+const WAITLIST: &str = "https://bot.example/join";
 
 fn on_zernio() -> Harness {
     harness_with(
@@ -2575,7 +2576,7 @@ async fn a_stranger_joins_by_writing_until_there_is_no_room() {
     };
     let said = say(from("777", "a1", Some("hi there"), None)).await;
     assert!(
-        said[0].starts_with("Hi, I'm gotcha. First, follow @gotcha.on."),
+        said[0].starts_with("Hi, I'm gotcha. First, follow @my.bot."),
         "{said:?}"
     );
     let said = say(from("777", "a2", None, Some("best momos in delhi"))).await;
@@ -2594,7 +2595,7 @@ async fn a_stranger_joins_by_writing_until_there_is_no_room() {
 
     // One place, and it is taken.
     let said = say(from("888", "b1", None, Some("goa beach"))).await;
-    assert!(said[0].contains("gotcha.moyst.dev/join"), "{said:?}");
+    assert!(said[0].contains("bot.example/join"), "{said:?}");
     assert!(
         say(from("888", "b2", Some("hello?"), None))
             .await
@@ -2811,7 +2812,7 @@ async fn only_find_searches_and_the_rest_is_greeted() {
     for (id, text) in [("a2", "ok thanks"), ("a3", "paneer"), ("a4", "hi")] {
         let said = h.say(id, text).await;
         assert!(
-            said[0].starts_with("Hi. First, follow @gotcha.on."),
+            said[0].starts_with("Hi. First, follow @my.bot."),
             "{said:?}"
         );
         assert!(said[0].contains("Share a new reel to save it"), "{said:?}");
@@ -2831,7 +2832,7 @@ async fn people_who_are_not_in_get_the_waitlist_once_a_day() {
     let said = h.deliver(STRANGER, reel("s1", "1", "momos")).await;
     assert_eq!(said.len(), 1, "{said:?}");
     assert!(
-        said[0].contains("1. Follow @gotcha.on\n2. Join the waitlist"),
+        said[0].contains("1. Follow @my.bot\n2. Join the waitlist"),
         "{said:?}"
     );
     assert!(said[0].ends_with(WAITLIST), "{said:?}");

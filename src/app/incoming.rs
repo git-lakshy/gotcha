@@ -88,7 +88,7 @@ fn invite(app: &App, sender: &str) -> anyhow::Result<Option<Outgoing>> {
         return Ok(None);
     }
     seen::insert(&app.db, &print)?;
-    let text = replies::waitlist(url, app.follows(sender));
+    let text = replies::waitlist(url, app.to_follow(sender));
     Ok(Some(text_to(sender, text)))
 }
 

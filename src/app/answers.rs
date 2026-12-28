@@ -22,7 +22,7 @@ pub(super) fn run(app: &App, sender: &str, command: Command) -> anyhow::Result<V
     let reply = match command {
         Command::Help => replies::HELP.to_string(),
         Command::Usage(usage) => usage.to_string(),
-        Command::Hello => replies::hello(db.recent(1, 0)?.first(), app.follows(sender)),
+        Command::Hello => replies::hello(db.recent(1, 0)?.first(), app.to_follow(sender)),
         Command::Recent | Command::Category(_) | Command::Places(Some(_)) | Command::Search(_) => {
             return list(app, sender, command, Shown::default());
         }
@@ -230,7 +230,7 @@ fn nothing(app: &App, sender: &str, ask: &Command) -> anyhow::Result<String> {
             "Nothing saved matches \"{}\". Try fewer words, or type recent.",
             reply_line(query, 60)
         ),
-        _ => replies::hello(None, app.follows(sender)),
+        _ => replies::hello(None, app.to_follow(sender)),
     })
 }
 

@@ -4,10 +4,12 @@
 .env
 .env.*
 !.env.example
-# Project notes stay local and are never pushed
+# Project notes stay local; only the guides are shared
 *.md
 *.MD
 *.markdown
+!/README.md
+!/docs/*.md
 /pipeline/
 
 # Saved reels, the waitlist and everything else people give the bot
@@ -16,3 +18,8 @@
 *.db-shm
 *.sqlite
 *.sqlite3
+
+# Your own copy of the site
+/site/wrangler.jsonc
+/site/public/
+.wrangler/

@@ -1,7 +1,7 @@
 # The bot on your own server: docker compose up -d --build
 # Settings and secrets come from .env (copy .env.example). DATA_DIR and BIND_ADDR
-# are fixed here. No port is opened: a tunnel for PUBLIC_BASE_URL goes into this
-# file as another service and reaches the bot at http://bot:8080.
+# are fixed here. No port is opened: with TUNNEL_TOKEN set, a Cloudflare Tunnel gives
+# it a public address: docker compose --profile tunnel up -d
 name: gotcha
 services:
   bot:
@@ -26,6 +26,17 @@ services:
     logging:
       driver: json-file
       options: { max-size: 10m, max-file: "3" }
+
+  tunnel:
+    profiles: [tunnel]
+    image: cloudflare/cloudflared:latest
+    command: tunnel --no-autoupdate run
+    restart: unless-stopped
+    environment:
+      TUNNEL_TOKEN: ${TUNNEL_TOKEN:-}
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
 
 volumes:
   data:

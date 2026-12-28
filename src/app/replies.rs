@@ -37,15 +37,12 @@ stats\n\
 web: see it all on a page\n\
 forget me: delete everything you saved";
 
-const ACCOUNT: &str = "@gotcha.on";
-
-/// What anything that is no command is answered with.
-pub fn hello(newest: Option<&Reel>, follows: bool) -> String {
-    let first = if follows {
-        String::new()
-    } else {
-        format!("First, follow {ACCOUNT}.\n\n")
-    };
+/// What anything that is no command is answered with. `follow` is the account to
+/// ask them to follow, if any.
+pub fn hello(newest: Option<&Reel>, follow: Option<&str>) -> String {
+    let first = follow.map_or(String::new(), |account| {
+        format!("First, follow {account}.\n\n")
+    });
     match newest {
         Some(reel) => format!(
             "Hi. {first}Share a new reel to save it, or type find and what you remember about one, like:\nfind {}",
@@ -83,12 +80,11 @@ fn example(reel: &Reel) -> String {
 }
 
 /// Said to people who are not in yet.
-pub fn waitlist(url: &str, follows: bool) -> String {
+pub fn waitlist(url: &str, follow: Option<&str>) -> String {
     let list = "the waitlist with your Instagram username or email";
-    let steps = if follows {
-        format!("To start, join {list}:")
-    } else {
-        format!("To start:\n1. Follow {ACCOUNT}\n2. Join {list}:")
+    let steps = match follow {
+        None => format!("To start, join {list}:"),
+        Some(account) => format!("To start:\n1. Follow {account}\n2. Join {list}:"),
     };
     format!(
         "Hi, I'm gotcha. Send me a reel and I keep it, then find it again when you ask.\n\n{steps}\n{url}"
@@ -385,6 +381,8 @@ mod tests {
         }
     }
 
+    const ACCOUNT: &str = "@a_name_of_thirty_characters_xx";
+
     #[test]
     fn every_reply_fits_one_message() {
         let long_link = format!("https://www.instagram.com/reel/{}/", "a".repeat(64));
@@ -397,9 +395,9 @@ mod tests {
             places(&reels),
             processed(&reels[0], true, true),
             gave_up(&reels[0]),
-            hello(Some(&reels[0]), false),
-            hello(None, false),
-            waitlist(&long_link, false),
+            hello(Some(&reels[0]), Some(ACCOUNT)),
+            hello(None, Some(ACCOUNT)),
+            waitlist(&long_link, Some(ACCOUNT)),
             HELP.to_string(),
         ] {
             assert!(text.len() <= MAX_REPLY_BYTES, "{} {text}", text.len());
