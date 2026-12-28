@@ -4,7 +4,7 @@ pub mod webhook;
 use async_trait::async_trait;
 
 pub use client::InstagramClient;
-pub use webhook::{InboundEvent, only_senders, parse_events, verify_signature};
+pub use webhook::{InboundEvent, parse_events, verify_signature};
 
 use crate::error::StageError;
 

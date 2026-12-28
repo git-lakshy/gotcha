@@ -120,8 +120,11 @@ INSERT INTO people (sender_id, joined_at)
 
 const V6: &str = "ALTER TABLE reels ADD COLUMN title TEXT NOT NULL DEFAULT '';";
 
+// Copies of messages that nothing read, and a waitlist the public site keeps.
+const V7: &str = "DROP TABLE raw_events; DROP TABLE waitlist;";
+
 /// Append only; never edit a released entry.
-const MIGRATIONS: &[&str] = &[V1, V2, V3, V4, V5, V6];
+const MIGRATIONS: &[&str] = &[V1, V2, V3, V4, V5, V6, V7];
 
 pub(super) fn migrate(conn: &mut Connection) -> anyhow::Result<()> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;

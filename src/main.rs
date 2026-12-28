@@ -27,7 +27,6 @@ use reel_bot::{
     media, open,
     routes::build_routes,
     search::SearchQuery,
-    transcribe::build_transcriber,
     types::{Category, NewReel, ReelStatus, now, truncate},
     zernio::Zernio,
 };
@@ -76,12 +75,6 @@ enum Command {
     Reprocess { id: i64 },
     /// Have messages to the Instagram account delivered to this server.
     Subscribe,
-    /// List the people on the waitlist, or take one off.
-    Waitlist {
-        /// The email or handle to remove.
-        #[arg(long)]
-        remove: Option<String>,
-    },
     /// List the people who joined, and how much each keeps.
     People,
     /// Print the id of the connected Instagram account.
@@ -181,23 +174,6 @@ async fn run(command: Command) -> anyhow::Result<()> {
             }
             files::remove_deleted(&config.data_dir, &deleted);
             println!("deleted #{id}");
-            Ok(())
-        }
-        Command::Waitlist { remove } => {
-            let db = open_store(&config)?;
-            let Some(raw) = remove else {
-                for contact in db.waitlist()? {
-                    println!("{contact}");
-                }
-                return Ok(());
-            };
-            let Some(contact) = web::contact(&raw) else {
-                bail!("not an email or a handle");
-            };
-            if !db.leave_waitlist(&contact)? {
-                bail!("not on the list");
-            }
-            println!("removed");
             Ok(())
         }
         Command::Reprocess { id } => {
@@ -437,7 +413,6 @@ async fn serve(config: Config) -> anyhow::Result<()> {
             stopped.clone(),
         ));
     }
-    tasks.spawn(background::purge_loop(Arc::clone(&app), stopped.clone()));
     if let Some(client) = client {
         let refresher: Arc<dyn TokenRefresher> = client;
         tasks.spawn(background::token_loop(
@@ -680,50 +655,24 @@ async fn doctor() -> anyhow::Result<()> {
         }
         Err(e) => broken |= !report(false, "ffmpeg", format!("{e:#}")),
     }
-    match (config.whisper_model.as_deref(), &config.workers_ai) {
-        (None, None) if config.gemini.is_some() => {
-            report(true, "ears", "Gemini listens as it looks");
-        }
-        (None, None) => {
-            report(
-                false,
-                "ears",
-                "no speech model: what is said in reels is not indexed",
-            );
-        }
-        (None, Some(_)) => {
-            report(true, "ears", "Whisper on Cloudflare Workers AI");
-        }
-        (Some(path), _) if !path.is_file() => {
-            broken |= !report(
-                false,
-                "ears",
-                format!(
-                    "{} does not exist; see scripts/fetch-whisper-model.sh",
-                    path.display()
-                ),
-            );
-        }
-        (Some(path), _) => match build_transcriber(&config) {
-            Ok(_) => {
-                report(true, "ears", path.display());
-            }
-            Err(e) => broken |= !report(false, "ears", format!("{e:#}")),
-        },
-    }
+    let ears = match (&config.workers_ai, &config.gemini) {
+        (Some(_), _) => Some("Whisper on Cloudflare Workers AI"),
+        (None, Some(_)) => Some("Gemini listens as it looks"),
+        (None, None) => None,
+    };
+    report(
+        ears.is_some(),
+        "ears",
+        ears.unwrap_or("no speech model: what is said in reels is not indexed"),
+    );
     // Built as `serve` would build them; nothing is contacted.
     let instagram = config
         .instagram
         .as_ref()
         .map(|i| InstagramClient::new(&i.api_base, i.access_token.clone()).map(Arc::new));
-    let without_model = Config {
-        // Loaded and reported above.
-        whisper_model: None,
-        ..config.clone()
-    };
     let built = instagram
         .transpose()
-        .and_then(|client| build_services(&without_model, client))
+        .and_then(|client| build_services(&config, client))
         .and_then(|_| build_geocoder(&config));
     if let Err(e) = built {
         broken |= !report(false, "settings", text::redact_queries(&format!("{e:#}")));
