@@ -1,14 +1,13 @@
 # Build: docker build -t gotcha .     Run it with compose.yaml.
 FROM rust:1-trixie AS build
-RUN apt-get update && apt-get install -y --no-install-recommends cmake clang && rm -rf /var/lib/apt/lists/*
 WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
 # The dependencies alone first, so that a code change does not rebuild them.
 RUN mkdir src && echo 'fn main() {}' > src/main.rs && touch src/lib.rs \
-    && cargo build --release --locked --features whisper && rm -rf src
+    && cargo build --release --locked && rm -rf src
 COPY src src
 COPY web web
-RUN touch src/main.rs src/lib.rs && cargo build --release --locked --features whisper
+RUN touch src/main.rs src/lib.rs && cargo build --release --locked
 
 FROM python:3.13-slim-trixie
 RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg ca-certificates \
