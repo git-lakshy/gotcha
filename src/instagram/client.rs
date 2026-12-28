@@ -16,7 +16,7 @@ use reqwest::{RequestBuilder, StatusCode};
 use serde_json::{Value, json};
 use url::Url;
 
-use super::Messenger;
+use super::{Card, Messenger};
 use crate::{config::Secret, error::StageError, types::truncate};
 
 /// Instagram's limit for one message, in bytes of UTF-8.
@@ -208,6 +208,24 @@ impl Messenger for InstagramClient {
             return Err(unexpected("the video link must be https"));
         }
         let message = json!({"attachment": {"type": "video", "payload": {"url": url}}});
+        self.send(recipient_id, message).await
+    }
+
+    async fn send_cards(&self, recipient_id: &str, cards: &[Card]) -> Result<(), StageError> {
+        let element = |card: &Card| {
+            let mut element = json!({
+                "title": card.title,
+                "subtitle": card.subtitle,
+                "buttons": [{"type": "web_url", "title": "Watch", "url": card.link}],
+            });
+            if let Some(picture) = &card.picture {
+                element["image_url"] = json!(picture);
+            }
+            element
+        };
+        let elements: Vec<Value> = cards.iter().map(element).collect();
+        let payload = json!({"template_type": "generic", "elements": elements});
+        let message = json!({"attachment": {"type": "template", "payload": payload}});
         self.send(recipient_id, message).await
     }
 }

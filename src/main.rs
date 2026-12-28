@@ -319,7 +319,8 @@ fn build_services(
         )?),
         opener: config
             .open_links
-            .then(|| Arc::new(open::YtDlp) as Arc<dyn open::LinkOpener>),
+            .then(|| open::PublicPages::new().map(|p| Arc::new(p) as Arc<dyn open::LinkOpener>))
+            .transpose()?,
         routes: build_routes(config)?,
         fallback: build_extractor(&LlmProvider::Heuristic, config)?,
     })

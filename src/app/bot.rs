@@ -5,9 +5,11 @@
 
 use std::{collections::HashSet, path::Path, time::Duration};
 
+use futures_util::future::join_all;
+
 use crate::{
     db::{Db, InsertOutcome, Joined, list_key},
-    instagram::{InboundEvent, only_senders, parse_events},
+    instagram::{Card, InboundEvent, only_senders, parse_events},
     media,
     search::SearchQuery,
     types::{Category, NewReel, Reel, ReelStatus, now, truncate},
@@ -31,8 +33,19 @@ const PAGE: u32 = crate::app::LIST_PAGE;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Outgoing {
-    Text { to: String, text: String },
-    Video { to: String, reel_id: i64 },
+    Text {
+        to: String,
+        text: String,
+    },
+    Video {
+        to: String,
+        reel_id: i64,
+    },
+    /// Their pictures are looked up when they are sent.
+    Cards {
+        to: String,
+        cards: Vec<Card>,
+    },
 }
 
 fn text_to(to: &str, text: impl Into<String>) -> Outgoing {
@@ -582,30 +595,35 @@ fn found_header(query: &str, reels: &[Reel]) -> String {
     replies::found_line(query, shown, reels.len() > shown)
 }
 
-/// A list, remembered so that a number picks from it. After a short one the links
-/// follow, each alone, because that is when Instagram shows what they lead to.
+/// A list, remembered so that a number picks from it, and the same reels as cards.
 fn show(app: &App, sender: &str, header: &str, reels: &[Reel]) -> anyhow::Result<Vec<Outgoing>> {
     let shown = reels.get(..replies::MAX_RESULTS).unwrap_or(reels);
     let ids: Vec<String> = shown.iter().map(|r| r.id.to_string()).collect();
     app.db.kv_set(&list_key(sender), &ids.join(","))?;
     let mut out = vec![text_to(sender, replies::list(header, shown))];
-    if shown.len() <= replies::LINKED_RESULTS {
-        out.extend(shown.iter().filter_map(|r| link_to(sender, r)));
+    let cards: Vec<Card> = shown
+        .iter()
+        .filter_map(|r| replies::card(r, now()))
+        .collect();
+    if !cards.is_empty() {
+        let to = sender.to_string();
+        out.push(Outgoing::Cards { to, cards });
     }
     Ok(out)
 }
 
-fn link_to(sender: &str, reel: &Reel) -> Option<Outgoing> {
-    let link = reel.source_url.as_deref().and_then(links::lasting)?;
-    Some(text_to(sender, link))
-}
-
-/// What is known about a reel, then the reel.
+/// What is known about a reel, then the reel. A link goes alone, because that is
+/// when Instagram shows what it leads to.
 fn whole(app: &App, sender: &str, reel: &Reel) -> Vec<Outgoing> {
     let mut out = vec![text_to(sender, replies::info(reel, now()))];
+    let has_link = reel
+        .source_url
+        .as_deref()
+        .and_then(links::lasting)
+        .is_some();
     match send_reel(app, sender, reel) {
-        // It would say everything a second time.
-        Outgoing::Text { .. } if link_to(sender, reel).is_none() => {}
+        // An apology with everything that was just said.
+        Outgoing::Text { .. } if !has_link => {}
         reel => out.push(reel),
     }
     out
@@ -647,6 +665,7 @@ pub async fn deliver(app: &App, outgoing: Vec<Outgoing>) {
     for item in outgoing {
         match item {
             Outgoing::Text { to, text } => send_text(app, &to, &text).await,
+            Outgoing::Cards { to, cards } => send_cards(app, &to, cards).await,
             Outgoing::Video { to, reel_id } => {
                 if let Err(e) = send_video(app, &to, reel_id).await {
                     tracing::warn!(reel = reel_id, error = %app.redact(format!("{e:#}")), "could not send a video");
@@ -656,6 +675,24 @@ pub async fn deliver(app: &App, outgoing: Vec<Outgoing>) {
                 }
             }
         }
+    }
+}
+
+/// Extra to a list that has been sent, so a failure is only logged.
+async fn send_cards(app: &App, to: &str, mut cards: Vec<Card>) {
+    let Some(messenger) = &app.services.messenger else {
+        return;
+    };
+    if let Some(opener) = &app.services.opener {
+        let covers = join_all(cards.iter().map(|card| opener.cover(&card.link))).await;
+        for (card, cover) in cards.iter_mut().zip(covers) {
+            card.picture = cover.filter(|url| links::is_fetchable(url, &app.config.media_hosts));
+        }
+    }
+    match tokio::time::timeout(SEND_TIMEOUT, messenger.send_cards(to, &cards)).await {
+        Ok(Ok(())) => {}
+        Ok(Err(e)) => tracing::warn!(error = %app.redact(e), "could not send cards"),
+        Err(_) => tracing::warn!("sending cards timed out"),
     }
 }
 

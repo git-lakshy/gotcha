@@ -34,7 +34,7 @@ use reel_bot::{
     error::StageError,
     extract::{Extractor, build_extractor},
     geocode::Geocoder,
-    instagram::{Messenger, client::RefreshedToken},
+    instagram::{Card, Messenger, client::RefreshedToken},
     open::{LinkOpener, Opened},
     routes::Route,
     transcribe::{NoTranscriber, Transcriber},
@@ -52,6 +52,7 @@ const ACCOUNT: &str = "999";
 struct FakeMessenger {
     texts: Mutex<Vec<(String, String)>>,
     videos: Mutex<Vec<(String, String)>>,
+    cards: Mutex<Vec<Card>>,
     failing: Mutex<bool>,
 }
 
@@ -76,6 +77,10 @@ impl Messenger for FakeMessenger {
     }
     async fn send_video(&self, to: &str, url: &str) -> Result<(), StageError> {
         self.videos.lock().unwrap().push((to.into(), url.into()));
+        Ok(())
+    }
+    async fn send_cards(&self, _to: &str, cards: &[Card]) -> Result<(), StageError> {
+        *self.cards.lock().unwrap() = cards.to_vec();
         Ok(())
     }
 }
@@ -125,6 +130,15 @@ impl LinkOpener for FakeOpener {
         self.links.lock().unwrap().push(link.into());
         let answer = self.answers.lock().unwrap().pop_front();
         answer.unwrap_or_else(|| Err(StageError::permanent(std::io::Error::other("gone"))))
+    }
+
+    async fn cover(&self, link: &str) -> Option<String> {
+        let host = if link.ends_with("/R2/") {
+            "evil.example"
+        } else {
+            "x.fbcdn.net"
+        };
+        Some(format!("https://{host}/cover.jpg"))
     }
 }
 
@@ -2770,45 +2784,49 @@ async fn messages_are_asked_for_without_a_public_address() {
 }
 
 #[tokio::test]
-async fn a_long_list_is_picked_from_and_a_short_one_brings_its_links() {
-    let h = harness();
+async fn a_list_comes_with_cards_and_is_picked_from_by_number() {
+    let h = harness_with(|p| set(p, "OPEN_LINKS", "true"), |e| e);
     let link = |i: usize| format!("https://www.instagram.com/reel/R{i}/");
-    for i in 1..=4 {
-        h.say(&format!("m{i}"), &format!("momos stall {i} {}", link(i)))
-            .await;
+    for i in 1..=3 {
+        let text = format!("momos stall {i} {}", link(i));
+        h.say(&format!("m{i}"), &text).await;
     }
     h.work().await;
 
-    // Newest first. Too many to send every link, so none is sent.
     let said = h.say("a1", "/find food").await;
     assert_eq!(said.len(), 1, "{said:?}");
     assert!(
-        said[0].starts_with("4 saved in food, newest today\n\n1. "),
-        "{said:?}"
-    );
-    assert!(
-        said[0].contains("\n4. ") && !said[0].contains("http"),
+        said[0].starts_with("3 saved in food, newest today\n\n1. "),
         "{said:?}"
     );
     assert!(said[0].ends_with("Send a number to see it."), "{said:?}");
+    assert!(!said[0].contains("http"), "{said:?}");
+
+    let cards = h.messenger.cards.lock().unwrap().clone();
+    let links: Vec<_> = cards.iter().map(|c| c.link.clone()).collect();
+    assert_eq!(
+        links,
+        [link(3), link(2), link(1)],
+        "in the order of the list"
+    );
+    assert!(cards[0].subtitle.starts_with("food, "), "{cards:?}");
+    assert_eq!(
+        cards[0].picture.as_deref(),
+        Some("https://x.fbcdn.net/cover.jpg")
+    );
+    assert_eq!(cards[1].picture, None, "only from Instagram's own servers");
 
     // What it is, then the link alone, which Instagram turns into a preview.
     let said = h.say("a2", "2").await;
     assert_eq!(said.len(), 2, "{said:?}");
-    assert!(said[0].contains("food, saved today, #3"), "{said:?}");
-    assert_eq!(said[1], link(3));
+    assert!(said[0].contains("food, saved today, #2"), "{said:?}");
+    assert_eq!(said[1], link(2));
     let said = h.say("a3", "9").await;
-    assert_eq!(said, ["The last list has 4 reels. Send a number from it."]);
-
-    let said = h.say("a4", "stall 1").await;
-    assert!(said.len() <= 5, "{said:?}");
-    h.say("a5", "delete 1").await;
-    let said = h.say("a6", "food").await;
-    assert_eq!(said[1..], [link(4), link(3), link(2)], "{said:?}");
-    h.say("a7", "delete 4").await;
-    assert_eq!(h.say("a8", "1").await, ["That one is deleted."]);
+    assert_eq!(said, ["The last list has 3 reels. Send a number from it."]);
+    h.say("a4", "delete 3").await;
+    assert_eq!(h.say("a5", "1").await, ["That one is deleted."]);
 
     // The list goes with everything else.
-    h.say("a9", "forget me yes").await;
+    h.say("a6", "forget me yes").await;
     assert_eq!(h.app.db.kv_get(&format!("list:{OWNER}")).unwrap(), None);
 }
