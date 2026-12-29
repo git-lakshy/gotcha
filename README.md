@@ -3,26 +3,9 @@
 An Instagram bot you run yourself. Send it a reel and it watches the video, listens to it, notes what it is,
 and files it. Months later, ask for it in your own words.
 
-```
-you   (share a reel)
-bot   Saved: Mini random number generator
-      Filed in tech, #8
-
-you   find tech
-bot   3 saved in tech, newest today
-
-      1. Mini random number generator
-      2. Mechanical keyboard from scratch
-      3. Three terminal shortcuts
-
-you   find projects
-bot   2 found for projects
-
-      1. Mini random number generator
-      2. Mechanical keyboard from scratch
-```
-
-On a phone, cards with each reel's cover and a Watch button follow the list.
+<p align="center">
+  <img src="docs/images/chat.svg" width="420" alt="A chat with the bot. You share a reel. It answers: Saved: Mini random number generator. Find it in tech, #8. You write find tech and get a list of three reels with cards to watch them. You write find projects and get the two that match.">
+</p>
 
 One small Rust program and one SQLite file. It runs on free tiers and needs no domain, no open port and no
 website.
@@ -67,6 +50,15 @@ docker compose run --rm bot reel-watcher doctor
 docker compose logs --tail 50 bot
 ```
 
+## How it works
+
+<p align="center">
+  <img src="docs/images/saving.png" width="49%" alt="Saving a reel: it is shared in the chat, queued, downloaded, cut into frames and sound, watched by Gemini or Workers AI, filed in your library, and you get one message.">
+  <img src="docs/images/finding.png" width="49%" alt="Any message: a reel is saved, find starts a search in four steps without AI, anything else gets a greeting.">
+</p>
+
+Costs, free limits and what it needs from your server: [docs/pipeline.md](docs/pipeline.md).
+
 ## What it understands
 
 | Message | What happens |
@@ -88,7 +80,6 @@ docker compose logs --tail 50 bot
 - [On a server](docs/server.md): updates, backups
 - [With Cloudflare](docs/cloudflare.md): a second free model, a public address
 - [Instagram](docs/instagram.md): Zernio, or a Meta app of your own
-- [How it works](docs/pipeline.md): each step in pictures, costs, free limits
 
 ## Good to know
 
