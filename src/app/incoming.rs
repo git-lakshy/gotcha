@@ -82,7 +82,7 @@ pub(super) fn is_settled(app: &App, sender: &str, waiting: bool) -> anyhow::Resu
         || !waiting && seen::contains(&app.db, &told(INVITED, sender))?)
 }
 
-fn once_a_day(
+pub(super) fn once_a_day(
     app: &App,
     what: &str,
     sender: &str,
@@ -305,7 +305,8 @@ fn handle(app: &App, event: InboundEvent) -> anyhow::Result<Vec<Outgoing>> {
             // Commands are recorded first, so a crash can lose one (the user
             // asks again) but never run a delete twice.
             seen::insert(&app.db, &print)?;
-            answers::run(app, &sender, commands::parse(&text)).inspect_err(|_| {
+            let folders = app.db.library(&sender).own_folders()?;
+            answers::run(app, &sender, commands::parse(&text, &folders)).inspect_err(|_| {
                 if let Err(e) = seen::remove(&app.db, &print) {
                     tracing::warn!(error = %app.redact(e), "could not release a failed command");
                 }

@@ -1,9 +1,22 @@
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "lowercase")]
+use std::{
+    collections::BTreeSet,
+    sync::{Mutex, PoisonError},
+};
+
+/// Folders of their own that one person can have beside [`Category::ALL`].
+pub const MAX_OWN: usize = 10;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Category {
     Food,
     Travel,
+    /// Things to do once: the doing matters more than the place.
+    Bucket,
+    /// Bikes and cars.
+    Bikes,
+    /// Clothes and beauty too.
     Shopping,
+    Home,
     Fitness,
     Tech,
     Learning,
@@ -11,13 +24,83 @@ pub enum Category {
     Other,
     /// Nothing the reel holds says what it is about, or it could not be opened.
     Missed,
+    /// One a model made for what fits nowhere else; see [`Category::own`].
+    Own(&'static str),
+}
+
+impl serde::Serialize for Category {
+    fn serialize<S: serde::Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
+        to.serialize_str(self.as_str())
+    }
+}
+
+/// Names no folder may have: they are commands, or say nothing.
+const NOT_A_FOLDER: &[&str] = &[
+    "all",
+    "any",
+    "delete",
+    "find",
+    "forget",
+    "general",
+    "hello",
+    "help",
+    "hey",
+    "hi",
+    "info",
+    "misc",
+    "miscellaneous",
+    "more",
+    "new",
+    "next",
+    "no",
+    "none",
+    "null",
+    "ok",
+    "others",
+    "places",
+    "random",
+    "recat",
+    "recent",
+    "reel",
+    "reels",
+    "search",
+    "send",
+    "show",
+    "stats",
+    "stuff",
+    "thanks",
+    "unknown",
+    "various",
+    "video",
+    "videos",
+    "web",
+    "yes",
+];
+
+/// Names stay in memory, so that a category remains small and can be copied.
+fn kept(name: String) -> Option<&'static str> {
+    static NAMES: Mutex<BTreeSet<&'static str>> = Mutex::new(BTreeSet::new());
+    const MOST: usize = 5000;
+    let mut names = NAMES.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(known) = names.get(name.as_str()) {
+        return Some(known);
+    }
+    if names.len() >= MOST {
+        return None;
+    }
+    let name: &'static str = Box::leak(name.into_boxed_str());
+    names.insert(name);
+    Some(name)
 }
 
 impl Category {
-    pub const ALL: [Category; 9] = [
+    pub const ALL: [Category; 12] = [
         Self::Food,
         Self::Travel,
+        Self::Bucket,
+        Self::Bikes,
         Self::Shopping,
+        Self::Home,
         Self::Fitness,
         Self::Tech,
         Self::Learning,
@@ -30,19 +113,25 @@ impl Category {
         match self {
             Self::Food => "food",
             Self::Travel => "travel",
+            Self::Bucket => "bucket",
+            Self::Bikes => "bikes",
             Self::Shopping => "shopping",
+            Self::Home => "home",
             Self::Fitness => "fitness",
             Self::Tech => "tech",
             Self::Learning => "learning",
             Self::Entertainment => "entertainment",
             Self::Other => "other",
             Self::Missed => "missed",
+            Self::Own(name) => name,
         }
     }
 
-    /// How a reply names it; `as_str` is what a person types.
+    /// How a reply names it. It can be typed like that as well.
     pub fn label(self) -> &'static str {
         match self {
+            Self::Bucket => "bucket list",
+            Self::Bikes => "bikes & cars",
             Self::Missed => "missed this",
             other => other.as_str(),
         }
@@ -50,9 +139,41 @@ impl Category {
 
     pub fn parse(s: &str) -> Option<Self> {
         let s = s.trim();
-        Self::ALL
-            .into_iter()
-            .find(|c| c.as_str().eq_ignore_ascii_case(s))
+        Self::ALL.into_iter().find(|c| {
+            [c.as_str(), c.label()]
+                .iter()
+                .any(|n| n.eq_ignore_ascii_case(s))
+        })
+    }
+
+    /// Also takes other words for it, where only a category can be meant. A search
+    /// for "car" is about cars, not about everything beside them.
+    pub fn named(s: &str) -> Option<Self> {
+        Self::parse(s).or_else(|| match s.trim().to_lowercase().as_str() {
+            "trip" | "trips" | "destinations" | "travel destinations" => Some(Self::Travel),
+            "bucketlist" => Some(Self::Bucket),
+            "bike" | "motorcycles" | "car" | "cars" | "bikes and cars" => Some(Self::Bikes),
+            "clothes" | "fashion" | "style" | "beauty" => Some(Self::Shopping),
+            "decor" | "diy" => Some(Self::Home),
+            "gym" | "health" => Some(Self::Fitness),
+            "fun" | "funny" | "memes" | "games" | "music" => Some(Self::Entertainment),
+            _ => None,
+        })
+    }
+
+    /// The folder of that name, which need not exist yet: one or two plain words.
+    /// `None` if it cannot be the name of one.
+    pub fn own(name: &str) -> Option<Self> {
+        let words: Vec<String> = name.split_whitespace().map(str::to_lowercase).collect();
+        let name = words.join(" ");
+        if let Some(known) = Self::named(&name) {
+            return Some(known);
+        }
+        let fits = (1..=2).contains(&words.len())
+            && (3..=20).contains(&name.len())
+            && name.bytes().all(|b| b.is_ascii_lowercase() || b == b' ')
+            && !words.iter().any(|w| NOT_A_FOLDER.contains(&w.as_str()));
+        fits.then(|| kept(name)).flatten().map(Self::Own)
     }
 }
 
@@ -114,7 +235,7 @@ pub struct NewReel {
     pub note: String,
 }
 
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct Extraction {
     pub category: Category,
     pub title: String,
@@ -138,6 +259,8 @@ pub struct ExtractionInput<'a> {
     pub note: &'a str,
     pub transcript: &'a str,
     pub frames: &'a [Vec<u8>],
+    /// The folders of their own that this person has.
+    pub folders: &'a [Category],
 }
 
 pub fn truncate(s: &str, max_bytes: usize) -> &str {
@@ -156,4 +279,35 @@ pub fn now() -> i64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_folder_has_a_plain_name() {
+        let pets = Category::own(" Pets ").unwrap();
+        assert_eq!((pets.as_str(), pets.label()), ("pets", "pets"));
+        assert_eq!(Category::own("pets"), Some(pets));
+        assert_eq!(Category::parse("pets"), None);
+        // What there is already gets no double.
+        assert_eq!(Category::own("Bike"), Some(Category::Bikes));
+        assert_eq!(Category::own("bucket list"), Some(Category::Bucket));
+        for name in [
+            "",
+            "ab",
+            "find pets",
+            "help",
+            "misc",
+            "other stuff",
+            "a,b,c",
+            "one two three",
+            "पालतू",
+            "http://x.example",
+            "an extremely long name",
+        ] {
+            assert_eq!(Category::own(name), None, "{name}");
+        }
+    }
 }

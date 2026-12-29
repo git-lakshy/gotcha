@@ -37,12 +37,23 @@ shop, stall, restaurant, market, landmark, beach, waterfall, temple and town. A 
 spots gives ten entries. Use the exact name shown. Give the city and country when the content \
 states them or they are certain from the rest of the reel, and null otherwise. Do not guess a \
 place from how something looks; leave the list empty only when no place is named.
-- category: the one that fits best. food (dishes, recipes, eateries), travel (destinations, trips, \
-sights, stays), shopping (products, clothes, shops, deals), fitness (exercise, health), tech \
-(gadgets, software), learning (tutorials, facts, study, money, career), entertainment (comedy, \
-music, dance, films, games, sport), other (its subject is clear but none of these fit), or missed \
+- category: the one that fits best, going by what the reel is about. food (dishes, recipes, \
+eateries), travel (places to go: destinations, itineraries, sights, stays), bucket (for a bucket \
+list: something to do once in a life, where the doing matters more than the place, such as \
+skydiving, scuba diving, a hot air balloon ride, northern lights, a festival or a concert), bikes \
+(motorcycles, scooters, bicycles and cars: reviews, rides, repairs, riding gear), shopping (things \
+to buy or wear: products, clothes, beauty, hair, shops, deals), home (rooms, decor, furniture, \
+plants, cleaning, repairs, crafts), fitness (exercise, health), tech (gadgets, software, AI, \
+programming; never a vehicle), learning (tutorials, facts, study, money, career), entertainment \
+(comedy, memes, music, dance, films, video games, sport), other (its subject is clear but none of \
+these fit), or missed \
 (the frames, caption, note and transcript together do not show what it is about). Use missed only \
 when you cannot tell; do not guess.
+- new_folder: null, unless the category is other. Then look at folders_they_have first: if one of \
+them covers this reel, even broadly, as pets covers a cat, copy its name exactly. Only if none does, \
+make a new one: one or two plain lowercase words, broad enough to hold many reels, such as pets \
+rather than cats, or parenting, weddings or astrology. Never the name of a person, brand or place, \
+and null when nothing broad comes to mind.
 - title: what it is in two to six words, the way a friend would name it, such as \"Crispy chilli \
 garlic chicken\", \"Three small PC games\" or \"Street food in Kyoto\". Name the thing itself, never \"a \
 person\", \"a guide\" or \"a video\", and use no full stop.
@@ -63,12 +74,13 @@ pub fn output_schema() -> Value {
     json!({
         "type": "object",
         "additionalProperties": false,
-        "required": ["category", "title", "summary", "tags", "keywords", "places"],
+        "required": ["category", "new_folder", "title", "summary", "tags", "keywords", "places"],
         "properties": {
             "category": {
                 "type": "string",
                 "enum": Category::ALL.map(Category::as_str),
             },
+            "new_folder": optional.clone(),
             "title": {"type": "string"},
             "summary": {"type": "string"},
             "tags": strings,
@@ -116,6 +128,7 @@ pub fn reel_data(input: ExtractionInput<'_>) -> String {
         "caption": truncate(input.caption, MAX_CAPTION),
         "note_from_the_person_saving": truncate(input.note, MAX_NOTE),
         "speech_transcript": truncate(input.transcript, MAX_TRANSCRIPT),
+        "folders_they_have": input.folders,
     })
     .to_string()
     // Still the same JSON, but the text cannot close the tag around it.
@@ -127,6 +140,8 @@ pub fn reel_data(input: ExtractionInput<'_>) -> String {
 #[derive(serde::Deserialize)]
 struct Answer {
     category: String,
+    #[serde(default)]
+    new_folder: Option<String>,
     #[serde(default)]
     title: String,
     summary: String,
@@ -144,12 +159,38 @@ pub fn parse(reply: &str) -> Result<Extraction, StageError> {
             e.column()
         ))
     })?;
+    let category = Category::parse(&answer.category).unwrap_or(Category::Missed);
+    let folder = answer.new_folder.as_deref().and_then(Category::own);
     Ok(sanitize(Extraction {
-        category: Category::parse(&answer.category).unwrap_or(Category::Missed),
+        category: match (category, folder) {
+            (Category::Other, Some(folder)) if folder != Category::Missed => folder,
+            _ => category,
+        },
         title: answer.title,
         summary: answer.summary,
         tags: answer.tags,
         keywords: answer.keywords,
         places: answer.places,
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_new_folder_only_counts_for_what_fits_nowhere() {
+        let filed = |category: &str, folder: Value| {
+            let answer = json!({"category": category, "new_folder": folder, "title": "t",
+                "summary": "s", "tags": [], "keywords": [], "places": []});
+            parse(&answer.to_string()).unwrap().category
+        };
+        assert_eq!(filed("other", json!("Pets")).as_str(), "pets");
+        assert_eq!(filed("other", json!(null)), Category::Other);
+        assert_eq!(filed("other", json!("help")), Category::Other);
+        assert_eq!(filed("other", json!("missed")), Category::Other);
+        assert_eq!(filed("other", json!("motorcycles")), Category::Bikes);
+        assert_eq!(filed("food", json!("pets")), Category::Food);
+        assert_eq!(filed("missed", json!("pets")), Category::Missed);
+    }
 }

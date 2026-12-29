@@ -26,7 +26,7 @@ pub const NOTHING_BEFORE: &str =
 pub const HELP: &str = "Share a reel with me and I file it.\n\
 find momos in delhi: search by what you remember\n\
 recent: latest saves\n\
-food, travel, shopping, fitness, tech, learning, entertainment, other\n\
+food, travel, bucket list, bikes, shopping, home, fitness, tech, learning, entertainment, other\n\
 missed: the ones I could not place\n\
 places [city]\n\
 more: the next ones of the last list\n\
@@ -39,24 +39,31 @@ forget me: delete everything you saved";
 
 const ACCOUNT: &str = "@gotcha.on";
 
-/// What anything that is no command is answered with.
-pub fn hello(newest: Option<&Reel>, follows: bool) -> String {
+/// The first thing a new person is told.
+pub fn hello(follows: bool) -> String {
     let ask = if follows {
         String::new()
     } else {
         format!("\n\nPlease don't forget to follow {ACCOUNT}.")
     };
+    format!(
+        "Hi, I'm gotcha. Share a reel with me: I watch it, note what and where it is, and \
+         keep it for you alone. To get it back, type find and what you remember, like:\nfind {EXAMPLE}{ask}"
+    )
+}
+
+/// For somebody who has been greeted and still writes what is no command.
+pub fn hint(newest: Option<&Reel>) -> String {
     match newest {
         Some(reel) => format!(
-            "Hi. Share a new reel to save it, or type find and what you remember about one, like:\nfind {}{ask}",
+            "Share a new reel to save it, or type find and what you remember about one, like:\nfind {}",
             example(reel)
         ),
-        None => format!(
-            "Hi, I'm gotcha. Share a reel with me: I watch it, note what and where it is, and \
-             keep it for you alone. To get it back, type find and what you remember, like:\nfind {EXAMPLE}{ask}"
-        ),
+        None => "Share a reel with me to save it. Type help to see what else I can do.".to_string(),
     }
 }
+
+pub const NOTHING_YET: &str = "Nothing saved yet. Share a reel with me to start.";
 
 const EXAMPLE: &str = "momos in delhi";
 
@@ -398,8 +405,8 @@ mod tests {
             places(&reels),
             processed(&reels[0], true, true),
             gave_up(&reels[0]),
-            hello(Some(&reels[0]), false),
-            hello(None, false),
+            hello(false),
+            hint(Some(&reels[0])),
             waitlist(&long_link, false),
             HELP.to_string(),
         ] {

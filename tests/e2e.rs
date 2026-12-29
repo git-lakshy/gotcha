@@ -2259,6 +2259,31 @@ async fn what_cannot_be_placed_is_missed_until_it_is_moved() {
 }
 
 #[tokio::test]
+async fn a_folder_of_two_words_is_filed_listed_and_chosen() {
+    let h = harness();
+    h.deliver(OWNER, reel("m1", "1", "BMW K1300R motorcycle review"))
+        .await;
+    let said = h.work().await;
+    assert!(
+        said[0].contains("\nFind it in bikes & cars, #1"),
+        "{said:?}"
+    );
+    for (id, text) in [("a1", "bikes"), ("a2", "find bike"), ("a3", "bikes & cars")] {
+        let said = h.say(id, text).await;
+        assert!(said[0].contains("\n1. BMW K1300R"), "{text}: {said:?}");
+    }
+    assert_eq!(
+        h.say("a4", "recat 1 bucket list").await,
+        ["#1 is now bucket list."]
+    );
+    let said = h.say("a5", "bucket list").await;
+    assert!(said[0].starts_with("1 saved in bucket list"), "{said:?}");
+    assert_eq!(h.say("a6", "cars").await, ["Nothing in bikes & cars yet."]);
+    let said = h.say("a7", "recat 1 eats").await;
+    assert!(said[0].contains("bucket list, bikes & cars, "), "{said:?}");
+}
+
+#[tokio::test]
 async fn open_signup_gives_everyone_a_library_and_a_limit() {
     let h = harness_with(
         |p| {
@@ -2806,26 +2831,84 @@ async fn more_goes_on_where_the_last_list_ended() {
 }
 
 #[tokio::test]
-async fn only_find_searches_and_the_rest_is_greeted() {
+async fn only_find_searches_and_talk_is_greeted_once() {
     let h = harness();
     let said = h.say("a1", "momos").await;
     assert!(said[0].starts_with("Hi, I'm gotcha."), "{said:?}");
+    assert_eq!(said[0].matches("follow @gotcha.on").count(), 1, "{said:?}");
     h.deliver(OWNER, reel("m1", "1", "Paneer tikka stall"))
         .await;
-    h.work().await;
-    for (id, text) in [("a2", "ok thanks"), ("a3", "paneer"), ("a4", "hi")] {
-        let said = h.say(id, text).await;
-        assert!(
-            said[0].starts_with("Hi. Share a new reel to save it"),
-            "{said:?}"
-        );
-        assert_eq!(said[0].matches("follow @gotcha.on").count(), 1, "{said:?}");
-        // What it suggests works.
-        let mut lines = said[0].lines();
-        let example = lines.find(|line| line.starts_with("find ")).unwrap();
-        let found = h.say(&format!("{id}f"), example).await;
-        assert!(found[0].starts_with("1 found for "), "{example}: {found:?}");
+    assert!(h.work().await[0].contains("To get it back, type find"));
+    h.deliver(OWNER, reel("m2", "2", "Chilli momos")).await;
+    let said = h.work().await;
+    assert!(said[0].ends_with("\nFind it in food, #2"), "{said:?}");
+
+    // Then one hint a day, and nothing more.
+    let said = h.say("a2", "what did i send").await;
+    assert!(
+        said[0].starts_with("Share a new reel to save it"),
+        "{said:?}"
+    );
+    assert!(!said[0].contains("follow"), "{said:?}");
+    let example = said[0].lines().find(|line| line.starts_with("find "));
+    let found = h.say("a3", example.unwrap()).await;
+    assert!(found[0].starts_with("1 found for "), "{found:?}");
+    for (id, text) in [("a4", "ahh i see"), ("a5", "paneer"), ("a6", "hi")] {
+        assert!(h.say(id, text).await.is_empty(), "{text}");
     }
+    assert!(!h.say("a7", "help").await.is_empty());
+}
+
+#[tokio::test]
+async fn whoever_joined_earlier_is_not_greeted_again() {
+    let h = harness_with(|p| set(p, "OPEN_SIGNUP", "true"), |e| e);
+    h.app.db.join("777", now() - 3600, 50).unwrap();
+    let text = |mid: &str, t: &str| json!({ "mid": mid, "text": t });
+    let said = h.deliver("777", text("t1", "Ahhh i see")).await;
+    assert!(said[0].starts_with("Share a reel with me"), "{said:?}");
+    assert!(h.deliver("777", text("t2", "ok")).await.is_empty());
+}
+
+#[tokio::test]
+async fn a_folder_the_model_made_works_like_the_others() {
+    let pets = Category::own("pets").unwrap();
+    let (h, _) = looking(pets);
+    assert_eq!(h.say("a0", "find pets").await.len(), 1);
+    h.deliver(OWNER, reel("m1", "1", "Two sleepy beagles"))
+        .await;
+    let said = h.work().await;
+    assert!(said[0].contains("\nFind it in pets, #1"), "{said:?}");
+    for (id, text) in [
+        ("a1", "pets"),
+        ("a2", "find pets"),
+        ("a3", "find sleepy pets"),
+    ] {
+        let said = h.say(id, text).await;
+        assert!(said[0].contains("\n1. "), "{text}: {said:?}");
+    }
+    assert!(h.say("a4", "stats").await[0].contains("\npets: 1"));
+    let said = h.say("a5", "recat 1 eats").await;
+    assert!(said[0].ends_with("missed this, pets."), "{said:?}");
+    assert_eq!(h.say("a6", "recat 1 food").await, ["#1 is now food."]);
+    // It lasts as long as something is in it.
+    assert!(h.say("a7", "recat 1 pets").await[0].starts_with("There is no category"));
+}
+
+#[tokio::test]
+async fn there_are_only_so_many_folders_of_their_own() {
+    let (h, _) = looking(Category::own("pets").unwrap());
+    for n in 0..10u8 {
+        let name = format!("folder {}", char::from(b'a' + n));
+        let id = i64::from(n) + 1;
+        h.deliver(OWNER, reel(&format!("m{id}"), &format!("{id}"), "beagle"))
+            .await;
+        h.work().await;
+        let folder = Category::own(&name).unwrap();
+        assert!(h.app.db.set_category(id, folder).unwrap());
+    }
+    h.deliver(OWNER, reel("m11", "11", "One more beagle")).await;
+    let said = h.work().await;
+    assert!(said[0].contains("\nFind it in other"), "{said:?}");
 }
 
 #[tokio::test]

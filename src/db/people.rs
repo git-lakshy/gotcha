@@ -40,6 +40,12 @@ impl Db {
         Ok(is_in(&self.lock(), sender_id)?)
     }
 
+    pub fn joined_at(&self, sender_id: &str) -> anyhow::Result<Option<i64>> {
+        let sql = "SELECT joined_at FROM people WHERE sender_id = ?1";
+        let at = self.lock().query_row(sql, [sender_id], |r| r.get(0));
+        Ok(at.optional()?)
+    }
+
     /// Everyone who joined: sender id, when, and how many reels they keep.
     pub fn people(&self) -> anyhow::Result<Vec<(String, i64, u32)>> {
         let conn = self.lock();

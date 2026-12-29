@@ -28,6 +28,20 @@ const CATEGORIES: &[(Category, &str)] = &[
          samosa,golgappa,panipuri,pani puri,paneer,chicken,mutton,cake,icecream,ice cream,sweets,\
          mithai,khana,खाना,चाउमीन,मोमो,मोमोज,रेसिपी,स्वाद,बिरयानी,चाय",
     ),
+    // Before travel, which its words often come with.
+    (
+        Category::Bucket,
+        "bucketlist,bucket list,once in a lifetime,skydiving,sky diving,scuba,scuba diving,\
+         snorkeling,snorkelling,bungee,bungee jumping,paragliding,parasailing,hot air balloon,\
+         northern lights,aurora,rafting,surfing,zipline,festival,concert",
+    ),
+    (
+        Category::Bikes,
+        "bike,bikes,biker,bikers,motorcycle,motorcycles,motorbike,superbike,two wheeler,scooter,\
+         scooty,royal enfield,ktm,yamaha,ducati,harley,kawasaki,triumph,hayabusa,riding gear,\
+         helmet,bicycle,cycling,car,cars,suv,sedan,supercar,horsepower,test drive,बाइक,\
+         मोटरसाइकिल,गाड़ी,कार",
+    ),
     (
         Category::Travel,
         "travel,traveller,traveler,travelgram,trip,tour,tourism,tourist,itinerary,visit,explore,\
@@ -39,7 +53,14 @@ const CATEGORIES: &[(Category, &str)] = &[
         Category::Shopping,
         "shopping,shop,store,sale,discount,deal,deals,offer,haul,outfit,fashion,clothes,dress,\
          saree,kurta,shoes,sneakers,jewellery,jewelry,thrift,market,bazaar,bazar,wholesale,price,\
-         buy,amazon,flipkart,meesho,myntra,unboxing,खरीदारी,बाज़ार",
+         buy,amazon,flipkart,meesho,myntra,unboxing,ootd,makeup,skincare,hairstyle,haircut,\
+         mehndi,perfume,खरीदारी,बाज़ार",
+    ),
+    (
+        Category::Home,
+        "home decor,homedecor,decor,interior,interiors,interior design,furniture,room makeover,\
+         renovation,declutter,organising,organizing,cleaning,diy,craft,crafts,gardening,garden,\
+         houseplants,plants,balcony,sofa",
     ),
     (
         Category::Fitness,
@@ -97,6 +118,8 @@ const SYNONYMS: &[&str] = &[
     "kapde,clothes,outfit,fashion,कपड़े",
     "gym,workout,exercise,कसरत,जिम",
     "yoga,योग",
+    "bike,motorcycle,motorbike,बाइक,मोटरसाइकिल",
+    "car,cars,गाड़ी,कार",
     "phone,mobile,smartphone,फोन,फ़ोन,मोबाइल",
     "movie,film,cinema,फिल्म,फ़िल्म",
     "gaana,song,music,गाना,गाने",
@@ -406,6 +429,7 @@ mod tests {
             note: "",
             transcript,
             frames: &[],
+            folders: &[],
         })
     }
 
@@ -419,6 +443,11 @@ mod tests {
             ("This laptop is wild", Category::Tech),
             ("Grammar lesson for your exam", Category::Learning),
             ("so funny 😂 #comedy", Category::Entertainment),
+            ("BMW K1300R motorcycle review", Category::Bikes),
+            ("Test drive of the new SUV", Category::Bikes),
+            ("Paragliding in Bir, what a trip", Category::Bucket),
+            ("Balcony garden with ten plants", Category::Home),
+            ("Skincare for summer", Category::Shopping),
             ("दिल्ली के मोमोज", Category::Food),
             ("", Category::Missed),
         ] {
@@ -503,6 +532,7 @@ mod tests {
             note: "",
             transcript: "",
             frames: &[],
+            folders: &[],
         };
         let out = Rules.extract(input).await.unwrap();
         assert_eq!(out.category, Category::Fitness);

@@ -131,6 +131,7 @@ mod tests {
                 note: "",
                 transcript: "",
                 frames: &frames,
+                folders: &[],
             })
             .await;
         let sent = server.received_requests().await.unwrap().remove(0);

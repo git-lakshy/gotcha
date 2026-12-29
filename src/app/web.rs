@@ -162,11 +162,12 @@ async fn me(
     Extension(viewer): Extension<Viewer>,
 ) -> ApiResult<Json<Value>> {
     let db = viewer.library(&app);
-    let stats = blocking(&app, move |_| db.stats()).await?;
+    let (stats, own) = blocking(&app, move |_| Ok((db.stats()?, db.own_folders()?))).await?;
+    let categories: Vec<Category> = Category::ALL.into_iter().chain(own).collect();
     Ok(Json(json!({
         "total": stats.total,
         "pending": stats.pending,
-        "categories": Category::ALL,
+        "categories": categories,
         "expires_at": viewer.expires,
     })))
 }
@@ -176,17 +177,6 @@ struct Ask {
     q: Option<String>,
     category: Option<String>,
     offset: Option<u32>,
-}
-
-impl Ask {
-    fn category(&self) -> ApiResult<Option<Category>> {
-        match self.category.as_deref().filter(|c| !c.is_empty()) {
-            None => Ok(None),
-            Some(name) => Category::parse(name)
-                .map(Some)
-                .ok_or(ApiError::BadRequest("unknown category")),
-        }
-    }
 }
 
 /// A reel as the page sees it: no ids of people or messages, no file paths, and
@@ -237,10 +227,10 @@ async fn reels(
     ask: Result<Query<Ask>, QueryRejection>,
 ) -> ApiResult<Json<Value>> {
     let Query(ask) = ask?;
-    let category = ask.category()?;
     let offset = ask.offset.unwrap_or(0).min(MAX_OFFSET);
     let text = truncate(ask.q.as_deref().unwrap_or_default().trim(), MAX_QUERY_BYTES).to_string();
     let db = viewer.library(&app);
+    let category = api::filed(&app, &db, ask.category.as_deref()).await?;
     let mut found = blocking(&app, move |_| {
         // One extra tells whether there are more.
         let limit = PAGE as u32 + 1;
@@ -269,8 +259,8 @@ async fn places(
     ask: Result<Query<Ask>, QueryRejection>,
 ) -> ApiResult<Json<Value>> {
     let Query(ask) = ask?;
-    let category = ask.category()?;
     let db = viewer.library(&app);
+    let category = api::filed(&app, &db, ask.category.as_deref()).await?;
     let found = blocking(&app, move |_| db.map_places(category)).await?;
     let pins: Vec<Value> = found
         .into_iter()
@@ -312,9 +302,8 @@ async fn recategorize(
 ) -> ApiResult<StatusCode> {
     let Path(id) = id?;
     let Json(body) = body?;
-    let category =
-        Category::parse(&body.category).ok_or(ApiError::BadRequest("unknown category"))?;
     let db = viewer.library(&app);
+    let category = api::folder(&app, &db, &body.category).await?;
     if !blocking(&app, move |_| db.set_category(id, category)).await? {
         return Err(ApiError::NotFound);
     }

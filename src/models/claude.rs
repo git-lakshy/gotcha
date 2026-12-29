@@ -339,6 +339,7 @@ mod tests {
             note: "for later",
             transcript: "chowmein khao",
             frames,
+            folders: &[],
         }
     }
 
@@ -389,7 +390,7 @@ mod tests {
         assert_eq!(body["output_config"]["format"]["type"], "json_schema");
         let schema = &body["output_config"]["format"]["schema"];
         assert_eq!(schema["additionalProperties"], false);
-        assert_eq!(schema["required"].as_array().unwrap().len(), 6);
+        assert_eq!(schema["required"].as_array().unwrap().len(), 7);
         assert_eq!(
             schema["properties"]["category"]["enum"]
                 .as_array()
@@ -565,6 +566,7 @@ mod tests {
                 note: "",
                 transcript: "",
                 frames: &[],
+                folders: &[],
             })
             .await
             .unwrap();

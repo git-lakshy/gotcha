@@ -193,6 +193,11 @@ impl Db {
         })
     }
 
+    /// The folders beside [`Category::ALL`] that hold something, by name.
+    pub fn own_folders(&self) -> anyhow::Result<Vec<Category>> {
+        own(&self.lock(), self.only())
+    }
+
     /// Sets and locks the category. Returns false if the reel does not exist.
     pub fn set_category(&self, id: i64, category: Category) -> anyhow::Result<bool> {
         let changed = self.lock().execute(
@@ -210,7 +215,7 @@ impl Db {
             Ok(u64::try_from(n)?)
         };
         let mut by_category = Vec::new();
-        for category in Category::ALL {
+        for category in Category::ALL.into_iter().chain(own(&conn, self.only())?) {
             let n: i64 = conn.query_row(
                 "SELECT count(*) FROM reels
                   WHERE category = ?1 AND (?2 IS NULL OR sender_id = ?2)",
@@ -366,8 +371,27 @@ fn load_reel(conn: &Connection, id: i64) -> anyhow::Result<Option<Reel>> {
     Ok(Some(reel))
 }
 
+fn own(conn: &Connection, only: Option<&str>) -> anyhow::Result<Vec<Category>> {
+    let mut stmt = conn.prepare(
+        "SELECT DISTINCT category FROM reels WHERE ?1 IS NULL OR sender_id = ?1 ORDER BY category",
+    )?;
+    let names = stmt.query_map([only], |r| r.get::<_, String>(0))?;
+    let mut found = Vec::new();
+    for name in names {
+        let folder = stored(&name?);
+        if matches!(folder, Category::Own(_)) {
+            found.push(folder);
+        }
+    }
+    Ok(found)
+}
+
+fn stored(name: &str) -> Category {
+    Category::own(name).unwrap_or(Category::Other)
+}
+
 pub(super) fn category_column(row: &Row<'_>, index: usize) -> rusqlite::Result<Category> {
-    Ok(Category::parse(&row.get::<_, String>(index)?).unwrap_or(Category::Other))
+    Ok(stored(&row.get::<_, String>(index)?))
 }
 
 fn list_column(row: &Row<'_>, index: usize) -> rusqlite::Result<Vec<String>> {

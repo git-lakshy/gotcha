@@ -20,7 +20,7 @@
 
   let category = '', query = '', offset = 0, asked = 0, places = [], picked = null, shown = [];
   const PAGE = 24;
-  const label = (name) => (name === 'missed' ? 'missed this' : name);
+  const label = (name) => ({ bucket: 'bucket list', bikes: 'bikes & cars', missed: 'missed this' })[name] || name;
 
   class Expired extends Error {}
 

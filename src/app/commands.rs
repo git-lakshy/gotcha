@@ -56,7 +56,13 @@ fn city(words: &[&str]) -> Option<String> {
 }
 
 /// Commands are exact, and only "find" starts a search. The rest is talk.
-pub fn parse(text: &str) -> Command {
+/// `folders` are the ones this person has of their own.
+pub fn parse(text: &str, folders: &[Category]) -> Command {
+    let own = |name: &str| {
+        let mut folders = folders.iter().copied();
+        folders.find(|f| f.as_str().eq_ignore_ascii_case(name))
+    };
+    let named = |name: &str| Category::named(name).or_else(|| own(name));
     let text = text.trim();
     let body = text.strip_prefix('/').unwrap_or(text);
     let words: Vec<&str> = body.split_whitespace().collect();
@@ -76,7 +82,7 @@ pub fn parse(text: &str) -> Command {
         }
         ("find" | "search", _) => {
             let words = args.join(" ");
-            match Category::parse(&words) {
+            match Category::parse(&words).or_else(|| own(&words)) {
                 Some(category) => Command::Category(category),
                 None => Command::Search(truncate(&words, MAX_QUERY_BYTES).to_string()),
             }
@@ -86,9 +92,6 @@ pub fn parse(text: &str) -> Command {
         ("recent", []) => Command::Recent,
         ("stats", []) => Command::Stats,
         ("web", []) => Command::Web,
-        ("missed", [this]) if this.eq_ignore_ascii_case("this") => {
-            Command::Category(Category::Missed)
-        }
         ("forget", [me]) if me.eq_ignore_ascii_case("me") => Command::Forget(false),
         ("forget", [me, yes])
             if me.eq_ignore_ascii_case("me") && yes.eq_ignore_ascii_case("yes") =>
@@ -102,12 +105,15 @@ pub fn parse(text: &str) -> Command {
         ("delete", _) => one_id(Command::Delete, "Use: delete <id>"),
         ("recat", []) => Command::Usage("Use: recat <id> <category>"),
         ("recat", [id]) if parse_id(id).is_some() => Command::Usage("Use: recat <id> <category>"),
-        ("recat", [id, name]) => match (parse_id(id), Category::parse(name)) {
-            (Some(id), Some(category)) => Command::Recat(id, category),
-            (Some(_), None) => Command::UnknownCategory((*name).to_string()),
-            (None, _) => Command::Hello,
-        },
-        (word, []) => match Category::parse(word) {
+        ("recat", [id, name @ ..]) => {
+            let name = name.join(" ");
+            match (parse_id(id), named(&name)) {
+                (Some(id), Some(category)) => Command::Recat(id, category),
+                (Some(_), None) => Command::UnknownCategory(name),
+                (None, _) => Command::Hello,
+            }
+        }
+        (word, []) => match named(word) {
             Some(category) => Command::Category(category),
             None if word.len() <= 2 && word.parse::<usize>().is_ok_and(|n| n > 0) => {
                 word.parse().map_or(Command::Hello, Command::Pick)
@@ -115,7 +121,7 @@ pub fn parse(text: &str) -> Command {
             None if word.starts_with('#') => parse_id(word).map_or(Command::Hello, Command::Info),
             None => Command::Hello,
         },
-        _ => Command::Hello,
+        _ => named(&words.join(" ")).map_or(Command::Hello, Command::Category),
     }
 }
 
@@ -133,6 +139,10 @@ pub fn repeat(command: &Command) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn parse(text: &str) -> Command {
+        super::parse(text, &[])
+    }
 
     fn search(s: &str) -> Command {
         Command::Search(s.to_string())
@@ -177,6 +187,18 @@ mod tests {
         );
         assert_eq!(parse("Food"), Command::Category(Category::Food));
         assert_eq!(parse("/travel"), Command::Category(Category::Travel));
+        for text in ["bikes", "Bike", "cars", "bikes & cars", "find bikes & cars"] {
+            assert_eq!(parse(text), Command::Category(Category::Bikes), "{text}");
+        }
+        for text in ["bucket", "Bucket list", "find bucket list"] {
+            assert_eq!(parse(text), Command::Category(Category::Bucket), "{text}");
+        }
+        assert_eq!(
+            parse("recat 4 bucket list"),
+            Command::Recat(4, Category::Bucket)
+        );
+        assert_eq!(parse("find car"), Command::Search("car".into()));
+        assert_eq!(parse("bikes are great"), Command::Hello);
         for text in ["missed", "Missed this"] {
             assert_eq!(parse(text), Command::Category(Category::Missed));
         }
@@ -193,6 +215,7 @@ mod tests {
             "recent",
             "food",
             "missed this",
+            "bucket list",
             "places new delhi",
             "find best momos",
             "find more momos",
@@ -251,5 +274,26 @@ mod tests {
             panic!("not a search")
         };
         assert!(q.len() <= MAX_QUERY_BYTES);
+    }
+
+    #[test]
+    fn a_folder_of_their_own_is_a_command_too() {
+        let pets = Category::own("pets").unwrap();
+        for text in ["pets", "Pets", "find pets"] {
+            assert_eq!(
+                super::parse(text, &[pets]),
+                Command::Category(pets),
+                "{text}"
+            );
+        }
+        assert_eq!(
+            super::parse("recat 4 pets", &[pets]),
+            Command::Recat(4, pets)
+        );
+        assert_eq!(
+            parse("recat 4 pets"),
+            Command::UnknownCategory("pets".into())
+        );
+        assert_eq!(parse("pets"), Command::Hello);
     }
 }

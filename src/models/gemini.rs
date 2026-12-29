@@ -138,6 +138,7 @@ mod tests {
             note: "",
             transcript: "",
             frames: &frames,
+            folders: &[],
         };
         let out = gemini.watch(input, Some(b"OggS")).await;
         let sent = server.received_requests().await.unwrap();

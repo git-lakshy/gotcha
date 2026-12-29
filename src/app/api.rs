@@ -87,14 +87,6 @@ pub struct Filter {
 }
 
 impl Filter {
-    fn category(&self) -> ApiResult<Option<Category>> {
-        match self.category.as_deref().filter(|c| !c.is_empty()) {
-            None => Ok(None),
-            Some(name) => Category::parse(name)
-                .map(Some)
-                .ok_or(ApiError::BadRequest("unknown category")),
-        }
-    }
     fn limit(&self) -> u32 {
         self.limit.unwrap_or(DEFAULT_LIMIT).clamp(1, MAX_LIMIT)
     }
@@ -141,10 +133,33 @@ async fn require_token(State(app): State<Arc<App>>, request: Request, next: Next
     response
 }
 
+/// The category of that name, or one of the folders in this library.
+pub(super) async fn folder(app: &Arc<App>, db: &Db, name: &str) -> ApiResult<Category> {
+    if let Some(category) = Category::parse(name) {
+        return Ok(category);
+    }
+    let db = db.clone();
+    let folders = blocking(app, move |_| db.own_folders()).await?;
+    let found = folders.into_iter().find(|f| f.as_str() == name);
+    found.ok_or(ApiError::BadRequest("unknown category"))
+}
+
+/// The one to keep to, if any is named.
+pub(super) async fn filed(
+    app: &Arc<App>,
+    db: &Db,
+    name: Option<&str>,
+) -> ApiResult<Option<Category>> {
+    match name.filter(|name| !name.is_empty()) {
+        None => Ok(None),
+        Some(name) => folder(app, db, name).await.map(Some),
+    }
+}
+
 async fn list(State(app): State<Arc<App>>, params: Params) -> ApiResult<Json<serde_json::Value>> {
     let Query(filter) = params?;
     let (limit, offset) = (filter.limit(), filter.offset.unwrap_or(0).min(MAX_OFFSET));
-    let category = filter.category()?;
+    let category = filed(&app, &app.db, filter.category.as_deref()).await?;
     let reels = blocking(&app, move |app| match category {
         None => app.db.recent(limit, offset),
         Some(category) => app.db.category_page(category, limit, offset),
@@ -155,7 +170,7 @@ async fn list(State(app): State<Arc<App>>, params: Params) -> ApiResult<Json<ser
 
 async fn search(State(app): State<Arc<App>>, params: Params) -> ApiResult<Json<serde_json::Value>> {
     let Query(filter) = params?;
-    let category = filter.category()?;
+    let category = filed(&app, &app.db, filter.category.as_deref()).await?;
     let limit = filter.limit();
     let text = truncate(
         filter.q.as_deref().unwrap_or_default().trim(),
@@ -199,8 +214,7 @@ async fn recategorize(
 ) -> ApiResult<Json<Reel>> {
     let Path(id) = id?;
     let Json(body) = body?;
-    let category =
-        Category::parse(&body.category).ok_or(ApiError::BadRequest("unknown category"))?;
+    let category = folder(&app, &app.db, &body.category).await?;
     blocking(&app, move |app| {
         if !app.db.set_category(id, category)? {
             return Ok(None);
@@ -238,7 +252,7 @@ async fn stats(State(app): State<Arc<App>>) -> ApiResult<Response> {
 
 async fn geojson(State(app): State<Arc<App>>, params: Params) -> ApiResult<Response> {
     let Query(filter) = params?;
-    let category = filter.category()?;
+    let category = filed(&app, &app.db, filter.category.as_deref()).await?;
     let body = blocking(&app, move |app| {
         Ok(export::geojson(&app.db.map_places(category)?).to_string())
     })
@@ -248,7 +262,7 @@ async fn geojson(State(app): State<Arc<App>>, params: Params) -> ApiResult<Respo
 
 async fn kml(State(app): State<Arc<App>>, params: Params) -> ApiResult<Response> {
     let Query(filter) = params?;
-    let category = filter.category()?;
+    let category = filed(&app, &app.db, filter.category.as_deref()).await?;
     let body = blocking(&app, move |app| {
         Ok(export::kml(&app.db.map_places(category)?))
     })

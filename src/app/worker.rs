@@ -19,7 +19,9 @@ use crate::{
     instagram::public::Opened,
     media,
     models::{prompt::MAX_FRAMES as MAX_PICTURES, routes},
-    types::{Category, ExtractedPlace, Extraction, ExtractionInput, Reel, ReelStatus, now},
+    types::{
+        Category, ExtractedPlace, Extraction, ExtractionInput, MAX_OWN, Reel, ReelStatus, now,
+    },
 };
 
 use super::{App, files, links, lock, outgoing, replies, stopped, text::one_line};
@@ -410,6 +412,19 @@ fn current_extraction(reel: &Reel) -> Extraction {
     }
 }
 
+/// A folder the model made is also found by its name. There are only so many: with too
+/// many of them nobody finds anything.
+fn in_a_folder(mut extraction: Extraction, folders: &[Category]) -> Extraction {
+    if let Category::Own(name) = extraction.category {
+        if folders.contains(&extraction.category) || folders.len() < MAX_OWN {
+            extraction.keywords.push(name.to_string());
+        } else {
+            extraction.category = Category::Other;
+        }
+    }
+    extraction
+}
+
 /// The video is gone this time, so what was seen in it before still counts.
 fn keep_what_was_seen(mut new: Extraction, reel: &Reel) -> Extraction {
     let old = current_extraction(reel);
@@ -604,11 +619,14 @@ async fn attempt(app: &App, job: Job, home: usize, last: bool) -> Result<Done, S
     if let Some(e) = &problem {
         tracing::warn!(reel = reel.id, error = %app.redact(e), "could not read the media; using the text");
     }
+    let folders = app.db.library(&reel.sender_id).own_folders();
+    let folders = folders.map_err(db_error)?;
     let input = ExtractionInput {
         caption: &reel.caption,
         note: &reel.note,
         transcript: &reel.transcript,
         frames: &frames,
+        folders: &folders,
     };
     let mut heard = String::new();
     let watched = routes::watch(
@@ -629,6 +647,7 @@ async fn attempt(app: &App, job: Job, home: usize, last: bool) -> Result<Done, S
     };
     let caption_only = problem.is_some() || frames.is_empty();
     let file = |extraction: Extraction, caption_only| -> Result<Done, StageError> {
+        let extraction = in_a_folder(extraction, &folders);
         let extraction = if video.is_none() && has_extraction(&reel) {
             keep_what_was_seen(extraction, &reel)
         } else {

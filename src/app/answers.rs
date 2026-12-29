@@ -10,11 +10,36 @@ use crate::{
 use super::{
     App, LIST_PAGE,
     commands::{self, Command},
-    files,
+    files, incoming,
     outgoing::{Outgoing, text_to},
     replies,
+    seen::{self, Fingerprint},
     text::reply_line,
 };
+
+/// How long somebody who joined counts as new.
+const NEW_SECS: i64 = 600;
+
+fn greeted(sender: &str) -> Fingerprint {
+    Fingerprint::new(&["greeted", sender])
+}
+
+/// What is no command: a new person is greeted, once. After that a hint a day is
+/// enough, for not every "ok thanks" wants an answer.
+fn talk(app: &App, sender: &str) -> anyhow::Result<Vec<Outgoing>> {
+    let newest = app.db.library(sender).recent(1, 0)?;
+    let is_new = match app.db.joined_at(sender)? {
+        Some(at) => now() - at < NEW_SECS,
+        // The ones the operator listed never joined.
+        None => newest.is_empty(),
+    };
+    if is_new && !seen::contains(&app.db, &greeted(sender))? {
+        seen::insert(&app.db, &greeted(sender))?;
+        return Ok(vec![text_to(sender, replies::hello(app.follows(sender)))]);
+    }
+    let hint = incoming::once_a_day(app, "hint", sender, replies::hint(newest.first()))?;
+    Ok(hint.into_iter().collect())
+}
 
 pub(super) fn run(app: &App, sender: &str, command: Command) -> anyhow::Result<Vec<Outgoing>> {
     let db = &app.db.library(sender);
@@ -22,7 +47,7 @@ pub(super) fn run(app: &App, sender: &str, command: Command) -> anyhow::Result<V
     let reply = match command {
         Command::Help => replies::HELP.to_string(),
         Command::Usage(usage) => usage.to_string(),
-        Command::Hello => replies::hello(db.recent(1, 0)?.first(), app.follows(sender)),
+        Command::Hello => return talk(app, sender),
         Command::Recent | Command::Category(_) | Command::Places(Some(_)) | Command::Search(_) => {
             return list(app, sender, command, Shown::default());
         }
@@ -30,7 +55,8 @@ pub(super) fn run(app: &App, sender: &str, command: Command) -> anyhow::Result<V
             let Some(shown) = Shown::load(app, sender)? else {
                 return Ok(vec![text_to(sender, replies::NOTHING_BEFORE)]);
             };
-            return list(app, sender, commands::parse(&shown.ask), shown);
+            let ask = commands::parse(&shown.ask, &db.own_folders()?);
+            return list(app, sender, ask, shown);
         }
         Command::Stats => replies::stats(&db.stats()?),
         Command::Web => app
@@ -62,6 +88,7 @@ pub(super) fn run(app: &App, sender: &str, command: Command) -> anyhow::Result<V
         Command::Forget(false) => replies::forget_check(db.stats()?.total),
         Command::Forget(true) => {
             let deleted = app.db.forget(sender)?;
+            seen::remove(&app.db, &greeted(sender))?;
             files::remove_deleted(&app.config.data_dir, &deleted);
             format!(
                 "Deleted {} reels and everything else I kept about you.",
@@ -85,9 +112,10 @@ pub(super) fn run(app: &App, sender: &str, command: Command) -> anyhow::Result<V
             }
         }
         Command::UnknownCategory(name) => {
-            let names: Vec<&str> = crate::types::Category::ALL
-                .iter()
-                .map(|c| c.as_str())
+            let names: Vec<&str> = Category::ALL
+                .into_iter()
+                .chain(db.own_folders()?)
+                .map(Category::label)
                 .collect();
             format!(
                 "There is no category {}. Choose: {}.",
@@ -230,7 +258,7 @@ fn nothing(app: &App, sender: &str, ask: &Command) -> anyhow::Result<String> {
             "Nothing saved matches \"{}\". Try fewer words, or type recent.",
             reply_line(query, 60)
         ),
-        _ => replies::hello(None, app.follows(sender)),
+        _ => replies::NOTHING_YET.to_string(),
     })
 }
 
