@@ -18,7 +18,7 @@
       ok = answer.ok; code = answer.status;
     } catch { /* offline: the message below says to try again */ }
     button.disabled = false;
-    status.textContent = ok ? 'You joined. Now send us a reel.' : SAID[code] || 'That did not go through. Try again in a minute.';
+    status.textContent = ok ? 'You joined. Now send us reels.' : SAID[code] || 'That did not go through. Try again in a minute.';
     if (!ok) return;
     form.reset();
     input.blur(); // puts the keyboard away
