@@ -2,7 +2,7 @@
 
 use std::{sync::Arc, time::Duration};
 
-use anyhow::Context;
+use anyhow::{Context, bail};
 use tokio::{sync::watch, task::JoinSet};
 
 use reel_bot::{
@@ -72,10 +72,10 @@ pub(super) async fn serve(config: Config) -> anyhow::Result<()> {
 
     tracing::info!(address = %app.config.bind_addr, "listening");
     let mut until = stopped.clone();
-    server::serve(Arc::clone(&app), listener, async move {
+    let serving = server::serve(Arc::clone(&app), listener, async move {
         app::stopped(&mut until).await;
-    })
-    .await;
+    });
+    while_all_run(serving, &mut tasks, &stopped).await?;
 
     let finish = async {
         while tasks.join_next().await.is_some() {}
@@ -85,6 +85,27 @@ pub(super) async fn serve(config: Config) -> anyhow::Result<()> {
         tracing::warn!("stopped with work unfinished; it resumes at next start");
     }
     Ok(())
+}
+
+/// The tasks only end when told to. Without one of them the server would still look
+/// alive while nobody is answered, so then the program ends, to be started again.
+async fn while_all_run(
+    serving: impl Future<Output = ()>,
+    tasks: &mut JoinSet<()>,
+    stopped: &watch::Receiver<bool>,
+) -> anyhow::Result<()> {
+    tokio::pin!(serving);
+    loop {
+        tokio::select! {
+            () = &mut serving => return Ok(()),
+            Some(ended) = tasks.join_next() => {
+                if !*stopped.borrow() {
+                    let panicked = ended.is_err_and(|e| e.is_panic());
+                    bail!("a part of the bot ended by itself (panicked: {panicked})");
+                }
+            }
+        }
+    }
 }
 
 fn shutdown_signal() -> anyhow::Result<watch::Receiver<bool>> {
@@ -145,5 +166,25 @@ fn warn_about_gaps(config: &Config) {
     }
     if !config.bind_addr.ip().is_loopback() {
         tracing::warn!(address = %config.bind_addr, "listening beyond this machine; put an HTTPS proxy in front");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_part_that_dies_ends_the_program() {
+        let (stop, stopped) = watch::channel(false);
+        let mut tasks = JoinSet::new();
+        tasks.spawn(async { panic!("broken") });
+        let ran = while_all_run(std::future::pending(), &mut tasks, &stopped).await;
+        assert!(ran.is_err());
+
+        // When it is told to stop, the server may be the last to finish.
+        stop.send(true).unwrap();
+        tasks.spawn(async {});
+        let serving = tokio::time::sleep(Duration::from_millis(50));
+        assert!(while_all_run(serving, &mut tasks, &stopped).await.is_ok());
     }
 }
