@@ -15,7 +15,7 @@ Building needs more than running. On a very small server, build the image on ano
 kind of processor and send it over:
 
 ```bash
-docker save gotcha | gzip | ssh you@server docker load
+docker save reel-watcher | gzip | ssh you@server docker load
 ```
 
 ## Look after it
@@ -23,8 +23,8 @@ docker save gotcha | gzip | ssh you@server docker load
 ```bash
 docker compose ps
 docker compose logs --tail 50 bot
-docker compose exec bot reel-bot doctor
-docker compose exec bot reel-bot people
+docker compose exec bot reel-watcher doctor
+docker compose exec bot reel-watcher people
 ```
 
 After a change to `.env`, run `docker compose up -d`.
@@ -66,6 +66,6 @@ Never run two copies of the bot on one Instagram account: both would answer.
 
 ## A public address
 
-Only needed for the `web` page, for sending stored videos back, for messages delivered at once, and for a Meta
-app of your own. A free Cloudflare Tunnel does it without opening a port: see
-[docs/cloudflare.md](cloudflare.md#a-tunnel-to-the-bot). Any HTTPS proxy in front of port 8080 works too.
+Only needed for a Meta app of your own, for sending back videos that came without a link, and for getting
+messages at once instead of within 4 seconds. A free Cloudflare Tunnel does it without opening a port: see
+[cloudflare.md](cloudflare.md#a-public-address). Any HTTPS proxy in front of port 8080 works too.

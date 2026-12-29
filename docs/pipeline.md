@@ -19,7 +19,6 @@ are measurements from one setup and will differ on yours.
 | Gemini 3.5 Flash-Lite | A number of requests a day, one for each reel; Google AI Studio shows yours | $3.30 to $4.70 per 1,000 reels |
 | Zernio, messages sent | 10,000 a month; receiving is free | $1 per 10,000 |
 | Zernio, calls | 60 a minute with 1 or 2 accounts | 600 a minute from a third account on, $6 a month |
-| OpenStreetMap | 1 lookup a second | |
 
 Downloads and covers come from Instagram and cost nothing. When every model is used up for the day, reels wait
 for the next one. With a Meta app of your own the two Zernio rows fall away and Meta's limits apply.
