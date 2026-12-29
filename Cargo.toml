@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2024"
 description = "An Instagram bot that watches the reels you send it and finds them again"
 license = "MIT"
-repository = "https://github.com/git-lakshy/gotcha"
+repository = "https://github.com/git-lakshy/reel-watcher"
 publish = false
 
 [dependencies]

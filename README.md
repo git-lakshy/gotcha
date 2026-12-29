@@ -24,7 +24,7 @@ Intel or Arm), and an Instagram account for the bot, set to Business or Creator.
 **2. Put them into `.env`**
 
 ```bash
-git clone -b reel-watcher https://github.com/git-lakshy/gotcha.git reel-watcher
+git clone https://github.com/git-lakshy/reel-watcher.git
 cd reel-watcher
 cp .env.example .env
 nano .env
