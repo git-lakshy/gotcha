@@ -108,13 +108,14 @@ h2 { font-size: var(--text-section); }
 .signup input { flex: 1; min-width: 0; min-height: 48px; padding-inline: var(--space-md); border: 0; border-radius: var(--radius-pill); background: transparent; }
 .signup .btn { min-height: 48px; }
 .signup input:focus-visible { outline: 0; }
-.next { width: min(24rem, 100% - 2 * var(--gutter)); max-height: calc(100dvh - 2 * var(--space-md)); padding: var(--space-xl) var(--space-lg) var(--space-md); border: 0; border-radius: var(--radius-card); background: var(--color-paper); color: var(--color-ink); text-align: center; }
+.next { width: min(27rem, 100% - 2 * var(--gutter)); max-height: calc(100dvh - 2 * var(--space-md)); padding: var(--space-xl) var(--space-lg) var(--space-lg); border: 0; border-radius: var(--radius-card); background: var(--color-paper); color: var(--color-ink); }
 .next::backdrop { background: color-mix(in oklab, var(--color-ink) 72%, transparent); }
-.next[open] { display: grid; gap: var(--space-md); }
+.next[open] { display: grid; gap: var(--space-sm); }
 .next h2 { font-size: 2.25rem; }
-.next p { font-size: var(--text-lg); }
-.next p a { color: var(--color-accent); font-weight: 600; }
-.next button { min-height: 44px; border: 0; background: none; color: var(--color-muted); cursor: pointer; }
+.next ol { list-style: none; counter-reset: step; margin: var(--space-xs) 0 var(--space-md); padding: 0; display: grid; gap: var(--space-md); }
+.next li { counter-increment: step; position: relative; padding-left: 1.75rem; }
+.next li::before { content: counter(step); position: absolute; left: 0; top: 0; font-family: var(--font-display); font-weight: 800; font-size: var(--text-lg); line-height: 1.35; color: var(--color-accent); }
+.next li a { color: var(--color-accent); font-weight: 600; }
 @media (max-width: 56rem) {
   .join canvas.field { position: absolute; bottom: auto; }
   .join .hold { top: var(--space-xs); z-index: calc(var(--z-sticky-nav) + 1); }
