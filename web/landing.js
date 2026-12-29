@@ -20,7 +20,7 @@
   const CAPTIONS = { momo: 'these momos, trust me', christmas: 'go after dark', sunrise: '4 am start, worth it' };
 
   const NAMES = ['feed', 'momo-reel', 'momo', 'xmas-reel', 'christmas', 'sun-reel', 'sunrise', 'food'];
-  const SHOWN = ['momo', 'christmas', 'sunrise']; // the other places play on the waitlist page
+  const SHOWN = ['momo', 'christmas', 'sunrise']; // the other places play on the join page
   const SLOT = Object.fromEntries(NAMES.map((n, i) => [n, i]));
 
   let W = 0, H = 0, N = 0, dpr = 1, narrow = false, stage, field = null;

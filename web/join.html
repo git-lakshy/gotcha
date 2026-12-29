@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>gotcha: join the waitlist</title>
-<meta name="description" content="Saved reels get lost. With gotcha they come back, like a boomerang.">
+<title>gotcha: join</title>
+<meta name="description" content="Join, send your reels to @gotcha.on on Instagram, and get them back when you ask.">
 <link rel="icon" href="assets/icon-32.png" sizes="32x32" type="image/png">
 <link rel="icon" href="assets/icon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="assets/apple-touch-icon.png">
@@ -28,15 +28,15 @@
 <main>
   <section class="scene scene--hero">
     <div class="pin"><div class="copy">
-      <h1>Reels that come back.</h1>
-      <p>Forward one to us. Months later, ask for it in your own words.</p>
-      <label class="ask" for="contact">Enter your Instagram username, profile link or email to join</label>
+      <h1>Join gotcha</h1>
+      <p>Send us the reels you would lose. Ask, and they come back.</p>
+      <label class="ask" for="contact">Your Instagram username</label>
       <form class="signup">
-        <input id="contact" name="contact" type="text" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" placeholder="@username or email" maxlength="254" required>
-        <button class="btn" type="submit">Join the waitlist</button>
+        <input id="contact" name="contact" type="text" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" enterkeyhint="go" placeholder="@username" maxlength="254" required>
+        <button class="btn" type="submit">Join</button>
       </form>
-      <p class="meta" role="status">We let people in from this list.</p>
-      <noscript><p class="meta">Joining needs JavaScript.</p></noscript>
+      <p class="meta" role="status">No password, no app.</p>
+      <noscript><p class="meta">Joining needs JavaScript, but you can write to <a href="https://www.instagram.com/gotcha.on/">@gotcha.on</a> without it.</p></noscript>
     </div></div>
   </section>
   <ol class="steps">
@@ -45,6 +45,16 @@
     <li>You ask. It comes back.</li>
   </ol>
 </main>
+<dialog class="next" aria-labelledby="next">
+  <h2 id="next">Now send us a reel</h2>
+  <ol>
+    <li>Open the chat with <a href="https://www.instagram.com/gotcha.on/" rel="noopener">@gotcha.on</a> on Instagram.</li>
+    <li>Share a reel there, as you would to a friend. We answer “Saved”.</li>
+    <li>To get it back, type find and what you remember, like “find momos”.</li>
+  </ol>
+  <a class="btn" href="https://ig.me/m/gotcha.on" rel="noopener" autofocus>Open the chat</a>
+  <button type="button" class="btn btn--quiet">Close</button>
+</dialog>
 <button type="button" class="btn btn--quiet hold">Pause</button>
 </body>
 </html>

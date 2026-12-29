@@ -1,10 +1,10 @@
-/* The waitlist: a reel gets buried and a boomerang brings it back, round and round.
-   The form works whether or not the picture does. */
+/* Joining: a name goes in, and what to do next comes up. Beside it a reel gets buried and
+   a boomerang brings it back, round and round. The form works without the picture. */
 (() => {
   const form = document.querySelector('.signup'), input = form.querySelector('input');
-  const status = document.querySelector('[role="status"]');
+  const status = document.querySelector('[role="status"]'), next = document.querySelector('.next');
   const SAID = {
-    400: 'Enter an Instagram username, a profile link or an email address.',
+    400: 'That is not an Instagram username. It looks like @name.',
     429: 'Too many people at once. Try again in a minute.',
   };
 
@@ -18,9 +18,14 @@
       ok = answer.ok; code = answer.status;
     } catch { /* offline: the message below says to try again */ }
     button.disabled = false;
-    status.textContent = ok ? 'You are on the list.' : SAID[code] || 'That did not go through. Try again in a minute.';
-    if (ok) form.reset();
+    status.textContent = ok ? 'You joined. Now send us a reel.' : SAID[code] || 'That did not go through. Try again in a minute.';
+    if (!ok) return;
+    form.reset();
+    input.blur(); // puts the keyboard away
+    next.showModal();
   });
+  next.querySelector('button').addEventListener('click', () => next.close());
+  next.addEventListener('click', (e) => { if (e.target === next) next.close(); });
 
   const S = GotchaScenes;
   const canvas = document.querySelector('canvas.field'), hold = document.querySelector('.hold');
@@ -148,9 +153,10 @@
     W = innerWidth; H = innerHeight;
     dpr = soft ? 1 : Math.min(devicePixelRatio || 1, innerWidth < 900 ? 1.5 : 1.75);
     const nav = document.querySelector('.bar').offsetHeight;
+    const under = document.querySelector('.copy').getBoundingClientRect().bottom + scrollY;
     stage = W < 900
-      // On a phone the picture takes whatever the words leave above them.
-      ? { x: 18, y: nav + 54, w: W - 36, h: Math.max(120, document.querySelector('.copy').getBoundingClientRect().top + scrollY - nav - 104) }
+      // On a phone the picture comes after the form, which the keyboard then leaves in view.
+      ? { x: 18, y: under + 20, w: W - 36, h: Math.max(200, H - under - 76) }
       : { x: W > 1440 ? W / 2 + 30 : W * 0.5, y: nav + 26, w: Math.min(W * 0.455, 660), h: H - nav - 112 };
     // The line under the picture says what the picture is doing.
     caption.classList.add('under');
@@ -159,8 +165,11 @@
     const count = 2048 * (small ? 4 : W < 600 ? 6 : 10);
     if (!field || count !== N) { field?.free(); N = count; field = GotchaField.create(canvas, N, HOLD.length); }
     if (!field) { hold.hidden = true; return; }
+    // Its own height, not the window's, which the keyboard changes.
+    const tall = Math.max(H, stage.y + stage.h + 56);
+    canvas.style.height = `${tall}px`;
     field.colors(['--color-accent', '--color-ink', '--color-pin', '--color-stem', '--color-accent-ink', '--color-muted'].map(rgb));
-    field.resize(W, H, dpr);
+    field.resize(W, tall, dpr);
     build();
     wake();
   }
