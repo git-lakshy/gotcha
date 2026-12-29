@@ -165,14 +165,13 @@ async fn settle(
     let mut notify = None;
     // Whether the job is over and was still the reel's current one.
     let mut finished = false;
-    let sender = before.map(|r| r.sender_id.clone());
     match result {
         Ok(done) => {
             let closed = app.db.complete_job(job.id)?;
             finished = closed.existed;
             // A reel that is filed is not worth a message.
             if closed.notify && matches!(done, Done::LinkOnly) {
-                notify = sender.map(|to| (to, replies::link_only(job.reel_id)));
+                notify = before.map(|r| (r.sender_id.clone(), replies::link_only(r.number)));
             }
         }
         Err(StageError::Later(at, e)) => {

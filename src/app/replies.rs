@@ -30,9 +30,9 @@ food, travel, bucket list, bikes, shopping, home, fitness, tech, learning, enter
 missed: the ones I could not place\n\
 places [city]\n\
 more: the next ones of the last list\n\
-info <id>, send <id>\n\
-recat <id> <category>\n\
-delete <id>\n\
+info <number>, send <number>\n\
+recat <number> <category>\n\
+delete <number>\n\
 stats\n\
 web: see it all on a page\n\
 forget me: delete everything you saved";
@@ -184,7 +184,7 @@ fn details(reel: &Reel, now: i64) -> String {
         parts.push(reply_line(&place.name, 60));
     }
     parts.push(format!("saved {}", age(reel.created_at, now)));
-    parts.push(format!("#{}", reel.id));
+    parts.push(format!("#{}", reel.number));
     parts.join(", ")
 }
 
@@ -293,7 +293,7 @@ pub fn places(reels: &[Reel]) -> String {
                 Some(city) => format!("{}, {city}", place.name),
                 None => place.name.clone(),
             };
-            let line = format!("\n{} (#{})", reply_line(&name, 100), reel.id);
+            let line = format!("\n{} (#{})", reply_line(&name, 100), reel.number);
             if out.len() + line.len() + 40 > MAX_REPLY_BYTES {
                 out.push_str("\n\nThere are more. Try places and a city.");
                 return out;
@@ -308,9 +308,9 @@ pub fn places(reels: &[Reel]) -> String {
 }
 
 /// For a link that stays unopened (`OPEN_LINKS`) and came without words.
-pub fn link_only(id: i64) -> String {
+pub fn link_only(number: i64) -> String {
     format!(
-        "Unable to open that one, so #{id} is only its link. Send it again with a few words (what, where) to find it later."
+        "Unable to open that one, so #{number} is only its link. Send it again with a few words (what, where) to find it later."
     )
 }
 
@@ -333,6 +333,7 @@ mod tests {
     fn reel(id: i64, summary: &str, url: Option<&str>) -> Reel {
         Reel {
             id,
+            number: id,
             sender_id: "1".into(),
             message_id: "m".into(),
             reel_video_id: None,

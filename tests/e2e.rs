@@ -2030,6 +2030,7 @@ async fn each_sender_has_a_library_of_their_own() {
     h.deliver(OWNER, reel("m1", "1", caption)).await;
     // The very same reel: it is new to this person, not a duplicate.
     assert_greeted(&h.deliver(OTHER, reel("o1", "1", caption)).await);
+    h.deliver(OWNER, reel("m2", "2", "secret garden")).await;
     h.work().await;
 
     let ask = async |mid: &str, text: &str| {
@@ -2048,17 +2049,32 @@ async fn each_sender_has_a_library_of_their_own() {
     ] {
         let said = ask(mid, text).await;
         assert!(
-            !said.contains("#1") && !said.contains("\n2. "),
+            !said.contains("#2") && !said.contains("\n2. "),
             "{text}: {said}"
         );
         let listed = h.app.db.kv_get(&format!("list:{OTHER}")).unwrap();
         assert!(listed.unwrap().ends_with("\"ids\":[2]}"), "{text}: {said}");
     }
     assert!(ask("b1", "stats").await.starts_with("1 "));
-    for (mid, text) in [("c1", "info 1"), ("c2", "send 1"), ("c3", "delete 1")] {
-        assert_eq!(ask(mid, text).await, "No reel #1.", "{text}");
+    // Neither the number that the other person has nor the id of their reel opens it.
+    for number in [2, 3] {
+        for command in ["info", "send", "delete"] {
+            let said = ask(
+                &format!("{command}{number}"),
+                &format!("{command} {number}"),
+            )
+            .await;
+            assert_eq!(said, format!("No reel #{number}."), "{command}");
+        }
+        let said = ask(&format!("r{number}"), &format!("recat {number} travel")).await;
+        assert_eq!(said, format!("No reel #{number}."));
     }
-    assert_eq!(ask("c4", "recat 1 travel").await, "No reel #1.");
+    assert_eq!(h.get(3).number, 2);
+    assert!(
+        !ask("d1", "find secret garden")
+            .await
+            .contains("ecret garden\n")
+    );
 
     let token = h
         .app
@@ -2086,7 +2102,7 @@ async fn each_sender_has_a_library_of_their_own() {
     // Taking back one's own message leaves the other library alone.
     h.deliver(OTHER, json!({ "mid": "o1", "is_deleted": true }))
         .await;
-    assert_eq!(h.total(), 1);
+    assert_eq!(h.total(), 2);
     assert_eq!(h.get(1).category.as_str(), "food");
 }
 
@@ -2872,6 +2888,49 @@ async fn whoever_joined_earlier_is_not_greeted_again() {
     let said = h.deliver("777", text("t1", "Ahhh i see")).await;
     assert!(said[0].starts_with("Share a reel with me"), "{said:?}");
     assert!(h.deliver("777", text("t2", "ok")).await.is_empty());
+}
+
+#[tokio::test]
+async fn everybody_counts_their_reels_from_one() {
+    let h = harness_with(|p| set(p, "OPEN_SIGNUP", "true"), |e| e);
+    for (who, id) in [(OWNER, 1), ("777", 2), (OWNER, 3), ("777", 4), ("777", 5)] {
+        let words = format!("momos stall {id}");
+        h.deliver(who, reel(&format!("m{id}"), &format!("{id}"), &words))
+            .await;
+    }
+    h.work().await;
+    let mut asked = 0;
+    let mut ask = async |who: &str, text: &str| {
+        asked += 1;
+        let message = json!({ "mid": format!("q{asked}"), "text": text });
+        h.deliver(who, message).await.join("\n")
+    };
+    assert!(
+        ask("777", "info 1")
+            .await
+            .contains("stall 2\nfood, saved today, #1")
+    );
+    assert!(
+        ask(OWNER, "info 2")
+            .await
+            .contains("stall 3\nfood, saved today, #2")
+    );
+    assert_eq!(ask(OWNER, "info 3").await, "No reel #3.");
+    // One that is deleted leaves the numbers of the others alone.
+    assert_eq!(ask("777", "delete 2").await, "Deleted #2.");
+    assert_eq!(h.app.db.library("777").stats().unwrap().total, 2);
+    assert_eq!(ask("777", "recat 3 travel").await, "#3 is now travel.");
+    assert_eq!(h.get(5).category, Category::Travel);
+    assert_eq!(h.get(3).category, Category::Food, "the third one of all");
+    h.deliver("777", reel("m6", "6", "momos stall 6")).await;
+    assert_eq!(h.get(6).number, 4);
+    // Only the operator is told about everybody.
+    assert!(
+        ask(OWNER, "stats")
+            .await
+            .ends_with("Everybody together: 5 reels, 1 people.")
+    );
+    assert!(!ask("777", "stats").await.contains("Everybody"));
 }
 
 #[tokio::test]

@@ -125,12 +125,14 @@ pub async fn run(command: Command) -> anyhow::Result<()> {
             add::run_reel(&app, id).await
         }
         Command::People => {
-            let people = open_store(&config)?.people()?;
+            let db = open_store(&config)?;
+            let people = db.people()?;
             println!("{} of {} places taken", people.len(), config.max_people);
             for (sender, joined, reels) in people {
                 let days = (now() - joined) / 86_400;
                 println!("{sender}  {reels} reels, joined {days} days ago");
             }
+            println!("{} reels in all", db.stats()?.total);
             Ok(())
         }
         Command::Subscribe if config.zernio.is_some() => {
@@ -186,6 +188,6 @@ fn print_reels(reels: &[Reel]) {
         println!("nothing found");
     }
     for reel in reels {
-        println!("{}\n", replies::entry(reel, now()));
+        println!("{}\nid {}\n", replies::entry(reel, now()), reel.id);
     }
 }

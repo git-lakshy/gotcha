@@ -104,11 +104,11 @@
       open.href = reel.link;
       open.target = '_blank';
       open.rel = 'noopener noreferrer';
-      open.setAttribute('aria-label', `Open reel ${reel.id} on Instagram`);
+      open.setAttribute('aria-label', `Open reel ${reel.number} on Instagram`);
       rail.append(open);
     }
     const move = element('select');
-    move.setAttribute('aria-label', `Category of reel ${reel.id}`);
+    move.setAttribute('aria-label', `Category of reel ${reel.number}`);
     for (const name of categories) {
       const option = element('option', '', label(name));
       option.value = name;
@@ -120,7 +120,7 @@
       try {
         await api(`reels/${reel.id}`, { method: 'PATCH', body: JSON.stringify({ category: move.value }) });
         reel.category = move.value;
-        status.textContent = `#${reel.id} is now ${label(move.value)}.`;
+        status.textContent = `#${reel.number} is now ${label(move.value)}.`;
         if (category && category !== move.value) {
           item.remove();
           offset -= 1;
@@ -135,15 +135,15 @@
     });
     const remove = element('button', '', 'Delete');
     remove.type = 'button';
-    remove.setAttribute('aria-label', `Delete reel ${reel.id}`);
+    remove.setAttribute('aria-label', `Delete reel ${reel.number}`);
     remove.addEventListener('click', async () => {
-      if (!confirm(`Delete #${reel.id} for good? This cannot be undone.`)) return;
+      if (!confirm(`Delete #${reel.number} for good? This cannot be undone.`)) return;
       remove.disabled = true;
       try {
         await api(`reels/${reel.id}`, { method: 'DELETE' });
         item.remove();
         offset -= 1;
-        status.textContent = `Deleted #${reel.id}.`;
+        status.textContent = `Deleted #${reel.number}.`;
         loadPlaces().catch(fail);
       } catch (error) {
         remove.disabled = false;
@@ -156,7 +156,7 @@
     const where = [...new Set(reel.places.map((p) => p.city || p.name))].slice(0, 2).join(', ');
     shade.append(
       element('span', 'title', reel.title),
-      element('span', 'where', [where, day.format(reel.saved_at * 1000), `#${reel.id}`].filter(Boolean).join(', ')),
+      element('span', 'where', [where, day.format(reel.saved_at * 1000), `#${reel.number}`].filter(Boolean).join(', ')),
     );
     item.append(rail, shade);
     return item;

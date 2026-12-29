@@ -123,8 +123,21 @@ const V6: &str = "ALTER TABLE reels ADD COLUMN title TEXT NOT NULL DEFAULT '';";
 // Copies of messages that nothing read, and a waitlist the public site keeps.
 const V7: &str = "DROP TABLE raw_events; DROP TABLE waitlist;";
 
+// What a person calls a reel of theirs: every library counts from 1. Ids stay global.
+const V8: &str = "
+ALTER TABLE reels ADD COLUMN number INTEGER NOT NULL DEFAULT 0;
+UPDATE reels SET number =
+    (SELECT count(*) FROM reels r WHERE r.sender_id = reels.sender_id AND r.id <= reels.id);
+CREATE UNIQUE INDEX reels_number ON reels (sender_id, number);
+CREATE TRIGGER reels_number_next AFTER INSERT ON reels BEGIN
+    UPDATE reels SET number =
+        1 + (SELECT max(number) FROM reels WHERE sender_id = new.sender_id)
+     WHERE id = new.id;
+END;
+";
+
 /// Append only; never edit a released entry.
-const MIGRATIONS: &[&str] = &[V1, V2, V3, V4, V5, V6, V7];
+const MIGRATIONS: &[&str] = &[V1, V2, V3, V4, V5, V6, V7, V8];
 
 pub(super) fn migrate(conn: &mut Connection) -> anyhow::Result<()> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;

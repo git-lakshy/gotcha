@@ -385,8 +385,8 @@ fn already_saved(
     if updated {
         app.work.notify_one();
     }
-    let full = matches!(outcome, InsertOutcome::NoteFull(_));
-    Ok(full.then(|| format!("Unable to add that to #{id}: its note is full.")))
+    let full = reel.filter(|_| matches!(outcome, InsertOutcome::NoteFull(_)));
+    Ok(full.map(|r| format!("Unable to add that to #{}: its note is full.", r.number)))
 }
 
 fn save_links(

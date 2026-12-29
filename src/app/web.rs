@@ -184,6 +184,7 @@ struct Ask {
 #[derive(Debug, Serialize)]
 struct Card {
     id: i64,
+    number: i64,
     title: String,
     category: Category,
     status: ReelStatus,
@@ -202,6 +203,7 @@ struct Spot {
 fn card(reel: Reel) -> Card {
     Card {
         id: reel.id,
+        number: reel.number,
         title: replies::describe(&reel, 140),
         category: reel.category,
         status: reel.status,

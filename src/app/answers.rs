@@ -51,7 +51,7 @@ fn talk(app: &App, sender: &str) -> anyhow::Result<Vec<Outgoing>> {
 
 pub(super) fn run(app: &App, sender: &str, command: Command) -> anyhow::Result<Vec<Outgoing>> {
     let db = &app.db.library(sender);
-    let no_reel = |id: i64| format!("No reel #{id}.");
+    let no_reel = |number: i64| format!("No reel #{number}.");
     let reply = match command {
         Command::Help => replies::HELP.to_string(),
         Command::Usage(usage) => usage.to_string(),
@@ -66,7 +66,17 @@ pub(super) fn run(app: &App, sender: &str, command: Command) -> anyhow::Result<V
             let ask = commands::parse(&shown.ask, &db.own_folders()?);
             return list(app, sender, ask, shown);
         }
-        Command::Stats => replies::stats(&db.stats()?),
+        Command::Stats => {
+            let mut text = replies::stats(&db.stats()?);
+            // The operator also sees how much there is in all.
+            if app.config.allowed_senders.contains(sender) {
+                let (reels, people) = (app.db.stats()?.total, app.db.people()?.len());
+                text.push_str(&format!(
+                    "\n\nEverybody together: {reels} reels, {people} people."
+                ));
+            }
+            text
+        }
         Command::Web => app
             .config
             .public_base_url
@@ -77,8 +87,8 @@ pub(super) fn run(app: &App, sender: &str, command: Command) -> anyhow::Result<V
                 |(base, token)| replies::web_link(base, &token),
             ),
         Command::Places(None) => replies::places(&reels_with_places(db)?),
-        Command::Info(id) => match db.get_reel(id)? {
-            None => no_reel(id),
+        Command::Info(number) => match db.numbered(number)? {
+            None => no_reel(number),
             Some(reel) => return Ok(whole(app, sender, &reel)),
         },
         Command::Pick(number) => {
@@ -103,22 +113,21 @@ pub(super) fn run(app: &App, sender: &str, command: Command) -> anyhow::Result<V
                 deleted.count
             )
         }
-        Command::Delete(id) => {
-            let deleted = db.delete_reel(id)?;
-            if deleted.count == 0 {
-                no_reel(id)
-            } else {
+        Command::Delete(number) => match db.numbered(number)? {
+            None => no_reel(number),
+            Some(reel) => {
+                let deleted = db.delete_reel(reel.id)?;
                 files::remove_deleted(&app.config.data_dir, &deleted);
-                format!("Deleted #{id}.")
+                format!("Deleted #{number}.")
             }
-        }
-        Command::Recat(id, category) => {
-            if db.set_category(id, category)? {
-                format!("#{id} is now {}.", category.label())
-            } else {
-                no_reel(id)
+        },
+        Command::Recat(number, category) => match db.numbered(number)? {
+            None => no_reel(number),
+            Some(reel) => {
+                db.set_category(reel.id, category)?;
+                format!("#{number} is now {}.", category.label())
             }
-        }
+        },
         Command::UnknownCategory(name) => {
             let names: Vec<&str> = Category::ALL
                 .into_iter()
@@ -131,8 +140,8 @@ pub(super) fn run(app: &App, sender: &str, command: Command) -> anyhow::Result<V
                 names.join(", ")
             )
         }
-        Command::Send(id) => match db.get_reel(id)? {
-            None => no_reel(id),
+        Command::Send(number) => match db.numbered(number)? {
+            None => no_reel(number),
             Some(reel) => match give_back(app, sender, &reel) {
                 Some(back) => return Ok(vec![back]),
                 None => replies::info(&reel, now()),
@@ -289,5 +298,6 @@ fn give_back(app: &App, sender: &str, reel: &Reel) -> Option<Outgoing> {
     (can_send && app.signer.is_some()).then(|| Outgoing::Video {
         to: sender.to_string(),
         reel_id: reel.id,
+        number: reel.number,
     })
 }

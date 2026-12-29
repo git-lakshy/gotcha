@@ -4,7 +4,11 @@ use std::{path::Path, time::Duration};
 
 use futures_util::future::join_all;
 
-use crate::{instagram::Card, media, types::now};
+use crate::{
+    instagram::Card,
+    media,
+    types::{Reel, now},
+};
 
 use super::{App, files, links};
 
@@ -21,6 +25,7 @@ pub enum Outgoing {
     Video {
         to: String,
         reel_id: i64,
+        number: i64,
     },
     /// Their pictures are looked up when they are sent.
     Cards {
@@ -43,11 +48,15 @@ pub async fn deliver(app: &App, outgoing: Vec<Outgoing>) {
         match item {
             Outgoing::Text { to, text } => send_text(app, &to, &text).await,
             Outgoing::Cards { to, cards, more } => send_cards(app, &to, cards, more).await,
-            Outgoing::Video { to, reel_id } => {
+            Outgoing::Video {
+                to,
+                reel_id,
+                number,
+            } => {
                 if let Err(e) = send_video(app, &to, reel_id).await {
                     tracing::warn!(reel = reel_id, error = %app.redact(format!("{e:#}")), "could not send a video");
                     let text =
-                        format!("I couldn't send the video for #{reel_id}. Try info {reel_id}.");
+                        format!("I couldn't send the video for #{number}. Try info {number}.");
                     send_text(app, &to, &text).await;
                 }
             }
@@ -100,10 +109,10 @@ async fn send_video(app: &App, to: &str, reel_id: i64) -> anyhow::Result<()> {
         .context("no PUBLIC_BASE_URL")?;
     let data = &app.config.data_dir;
     let reel = app.db.get_reel(reel_id)?.context("the reel is gone")?;
-    let stored = reel.video_path.context("no stored video")?;
-    let source = files::resolve(data, &stored).context("the stored video is missing")?;
+    let stored = reel.video_path.as_deref().context("no stored video")?;
+    let source = files::resolve(data, stored).context("the stored video is missing")?;
 
-    prepare_for_sending(app, to, reel_id, &source).await?;
+    prepare_for_sending(app, to, &reel, &source).await?;
 
     let url = signer
         .url(base, reel_id, now())
@@ -117,9 +126,10 @@ async fn send_video(app: &App, to: &str, reel_id: i64) -> anyhow::Result<()> {
 async fn prepare_for_sending(
     app: &App,
     to: &str,
-    reel_id: i64,
+    reel: &Reel,
     source: &Path,
 ) -> anyhow::Result<()> {
+    let reel_id = reel.id;
     let data = &app.config.data_dir;
     let original = tokio::fs::metadata(source).await?;
     let accepted = matches!(
@@ -140,7 +150,10 @@ async fn prepare_for_sending(
     if fresh {
         return Ok(());
     }
-    let notice = format!("Shrinking the video for #{reel_id}; this can take a few minutes.");
+    let notice = format!(
+        "Shrinking the video for #{}; this can take a few minutes.",
+        reel.number
+    );
     send_text(app, to, &notice).await;
     let part = data.join(files::send_part_rel(reel_id));
     files::remove(data, &files::send_part_rel(reel_id));

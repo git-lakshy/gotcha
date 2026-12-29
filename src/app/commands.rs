@@ -100,11 +100,13 @@ pub fn parse(text: &str, folders: &[Category]) -> Command {
         }
         ("places", []) => Command::Places(None),
         ("places", _) => city(args).map_or(Command::Hello, |c| Command::Places(Some(c))),
-        ("send", _) => one_id(Command::Send, "Use: send <id>"),
-        ("info", _) => one_id(Command::Info, "Use: info <id>"),
-        ("delete", _) => one_id(Command::Delete, "Use: delete <id>"),
-        ("recat", []) => Command::Usage("Use: recat <id> <category>"),
-        ("recat", [id]) if parse_id(id).is_some() => Command::Usage("Use: recat <id> <category>"),
+        ("send", _) => one_id(Command::Send, "Use: send <number>"),
+        ("info", _) => one_id(Command::Info, "Use: info <number>"),
+        ("delete", _) => one_id(Command::Delete, "Use: delete <number>"),
+        ("recat", []) => Command::Usage("Use: recat <number> <category>"),
+        ("recat", [id]) if parse_id(id).is_some() => {
+            Command::Usage("Use: recat <number> <category>")
+        }
         ("recat", [id, name @ ..]) => {
             let name = name.join(" ");
             match (parse_id(id), named(&name)) {

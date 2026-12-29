@@ -72,6 +72,17 @@ impl Db {
         Ok(reel.filter(|r| self.only().is_none_or(|s| r.sender_id == s)))
     }
 
+    /// The one that a person calls by this number, so only in a library of somebody's.
+    pub fn numbered(&self, number: i64) -> anyhow::Result<Option<Reel>> {
+        let conn = self.lock();
+        let ids = query_ids(
+            &conn,
+            "SELECT id FROM reels WHERE number = ?1 AND sender_id = ?2",
+            params![number, self.only()],
+        )?;
+        Ok(load_reels(&conn, &ids)?.pop())
+    }
+
     /// Newest first.
     pub fn recent(&self, limit: u32, offset: u32) -> anyhow::Result<Vec<Reel>> {
         let conn = self.lock();
@@ -317,13 +328,14 @@ fn load_reel(conn: &Connection, id: i64) -> anyhow::Result<Option<Reel>> {
     let mut stmt = conn.prepare_cached(
         "SELECT id, sender_id, message_id, reel_video_id, source_url, caption, note,
                 transcript, summary, category, category_locked, tags, keywords,
-                thumbnail_path, video_path, status, created_at, title
+                thumbnail_path, video_path, status, created_at, title, number
            FROM reels WHERE id = ?1",
     )?;
     let reel = stmt
         .query_row([id], |r| {
             Ok(Reel {
                 id: r.get(0)?,
+                number: r.get(18)?,
                 sender_id: r.get(1)?,
                 message_id: r.get(2)?,
                 reel_video_id: r.get(3)?,

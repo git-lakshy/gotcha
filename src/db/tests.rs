@@ -656,7 +656,7 @@ fn file_database_persists_and_is_private() {
         assert_eq!(pragma("foreign_keys"), 1);
         assert_eq!(pragma("secure_delete"), 1);
         assert_eq!(pragma("busy_timeout"), 5000);
-        assert_eq!(pragma("user_version"), 7);
+        assert_eq!(pragma("user_version"), 8);
         id
     };
     let db = Db::open(&path).unwrap();
@@ -810,11 +810,16 @@ fn a_version_one_database_is_upgraded_in_place() {
             "INSERT INTO reels (sender_id, message_id, attachment_index, note, created_at)
              VALUES ('owner', 'old-mid', 0, 'old words', 1);
              INSERT INTO jobs (reel_id) VALUES (1);
+             INSERT INTO reels (sender_id, message_id, attachment_index, created_at)
+             VALUES ('friend', 'a', 0, 2), ('owner', 'b', 0, 3), ('friend', 'c', 0, 4);
              PRAGMA user_version = 1;",
         )
         .unwrap();
     }
     let db = Db::open(&path).unwrap();
+    let friend = db.library("friend");
+    assert_eq!(friend.numbered(2).unwrap().unwrap().message_id, "c");
+    assert_eq!(db.library("owner").numbered(2).unwrap().unwrap().id, 3);
     let job = db.claim_job(0, 60, &HashSet::new()).unwrap().unwrap();
     assert!(
         db.complete_job(job.id).unwrap().notify,

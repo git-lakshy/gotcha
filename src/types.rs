@@ -199,6 +199,8 @@ pub struct Place {
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct Reel {
     pub id: i64,
+    /// What its owner calls it: "#3" is the third one they saved.
+    pub number: i64,
     pub sender_id: String,
     pub message_id: String,
     pub reel_video_id: Option<String>,
