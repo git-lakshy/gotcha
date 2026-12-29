@@ -4,7 +4,7 @@
 use crate::{
     db::Stats,
     instagram::Card,
-    types::{Category, Reel, ReelStatus},
+    types::{Reel, ReelStatus},
 };
 
 use super::{
@@ -39,7 +39,7 @@ forget me: delete everything you saved";
 
 const ACCOUNT: &str = "@gotcha.on";
 
-/// The first thing a new person is told.
+/// The answer to somebody's first message, whatever it is.
 pub fn hello(follows: bool) -> String {
     let ask = if follows {
         String::new()
@@ -47,8 +47,9 @@ pub fn hello(follows: bool) -> String {
         format!("\n\nPlease don't forget to follow {ACCOUNT}.")
     };
     format!(
-        "Hi, I'm gotcha. Share a reel with me: I watch it, note what and where it is, and \
-         keep it for you alone. To get it back, type find and what you remember, like:\nfind {EXAMPLE}{ask}"
+        "Hi, I'm gotcha. Share reels with me: I watch them, note what and where they are, and keep \
+         them for you alone. I only write when I can't save one.\n\nTo get one back, type find and \
+         what you remember, like:\nfind {EXAMPLE}{ask}"
     )
 }
 
@@ -119,7 +120,7 @@ pub const UNSUPPORTED: &str =
 
 pub fn daily_limit(limit: u32) -> String {
     format!(
-        "Unable to save that one: {limit} reels a day is the most I can take. Send it again tomorrow."
+        "Unable to save that one: {limit} reels a day is the most I can take. Send it, and any you share after it, again tomorrow."
     )
 }
 
@@ -306,43 +307,10 @@ pub fn places(reels: &[Reel]) -> String {
     out
 }
 
-/// What became of a reel: the one message about saving it. The `first` one of a
-/// person comes with how to find it.
-pub fn processed(reel: &Reel, caption_only: bool, first: bool) -> String {
-    if reel.category == Category::Missed {
-        return format!(
-            "Saved, but I couldn't tell what #{0} is about. To file it, type recat {0} and a category, like food.",
-            reel.id
-        );
-    }
-    let mut out = format!(
-        "Saved: {}\nFind it in {}, #{}",
-        title(reel),
-        reel.category.label(),
-        reel.id
-    );
-    if caption_only {
-        out.push_str("\n\nI couldn't watch the video, so this is from its words only.");
-    }
-    if first {
-        out.push_str(&format!(
-            "\n\nTo get it back, type find and what you remember, like find {}.",
-            example(reel)
-        ));
-    }
-    ellipsize(&out, MAX_REPLY_BYTES)
-}
-
-pub fn put_off(id: i64) -> String {
-    format!(
-        "Saved #{id}. I've watched all the videos I can for today, so I'll file it within a day."
-    )
-}
-
 /// For a link that stays unopened (`OPEN_LINKS`) and came without words.
 pub fn link_only(id: i64) -> String {
     format!(
-        "Saved #{id}, but only its link: I can't open it. Send it again with a few words (what, where) to find it later."
+        "Unable to open that one, so #{id} is only its link. Send it again with a few words (what, where) to find it later."
     )
 }
 
@@ -359,6 +327,7 @@ pub fn gave_up(reel: &Reel) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::types::Category;
     use crate::types::Place;
 
     fn reel(id: i64, summary: &str, url: Option<&str>) -> Reel {
@@ -403,7 +372,6 @@ mod tests {
             list("Results:", 5, &reels[..PAGE], true),
             info(&reels[0], 1_000_000),
             places(&reels),
-            processed(&reels[0], true, true),
             gave_up(&reels[0]),
             hello(false),
             hint(Some(&reels[0])),

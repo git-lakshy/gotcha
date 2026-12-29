@@ -24,21 +24,29 @@ fn greeted(sender: &str) -> Fingerprint {
     Fingerprint::new(&["greeted", sender])
 }
 
-/// What is no command: a new person is greeted, once. After that a hint a day is
-/// enough, for not every "ok thanks" wants an answer.
-fn talk(app: &App, sender: &str) -> anyhow::Result<Vec<Outgoing>> {
-    let newest = app.db.library(sender).recent(1, 0)?;
+/// For somebody's first message, once.
+pub(super) fn greet(app: &App, sender: &str) -> anyhow::Result<Option<Outgoing>> {
     let is_new = match app.db.joined_at(sender)? {
         Some(at) => now() - at < NEW_SECS,
         // The ones the operator listed never joined.
-        None => newest.is_empty(),
+        None => app.db.library(sender).recent(1, 0)?.is_empty(),
     };
-    if is_new && !seen::contains(&app.db, &greeted(sender))? {
-        seen::insert(&app.db, &greeted(sender))?;
-        return Ok(vec![text_to(sender, replies::hello(app.follows(sender)))]);
+    if !is_new || seen::contains(&app.db, &greeted(sender))? {
+        return Ok(None);
     }
-    let hint = incoming::once_a_day(app, "hint", sender, replies::hint(newest.first()))?;
-    Ok(hint.into_iter().collect())
+    seen::insert(&app.db, &greeted(sender))?;
+    Ok(Some(text_to(sender, replies::hello(app.follows(sender)))))
+}
+
+/// What is no command. Who has been greeted gets a hint a day at most: not every
+/// "ok thanks" wants an answer.
+fn talk(app: &App, sender: &str) -> anyhow::Result<Vec<Outgoing>> {
+    let mut reply = greet(app, sender)?;
+    if reply.is_none() {
+        let newest = app.db.library(sender).recent(1, 0)?;
+        reply = incoming::once_a_day(app, "hint", sender, replies::hint(newest.first()))?;
+    }
+    Ok(reply.into_iter().collect())
 }
 
 pub(super) fn run(app: &App, sender: &str, command: Command) -> anyhow::Result<Vec<Outgoing>> {

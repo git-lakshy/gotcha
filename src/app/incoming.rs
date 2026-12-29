@@ -62,7 +62,7 @@ fn who(app: &App, sender: &str, recipient: &str) -> anyhow::Result<Who> {
     Ok(Who::Stranger)
 }
 
-/// What somebody who is not in was told today.
+/// What somebody was told today.
 fn told(what: &str, sender: &str) -> Fingerprint {
     let day = (now() / 86_400).to_string();
     Fingerprint::new(&[what, sender, &day])
@@ -88,12 +88,17 @@ pub(super) fn once_a_day(
     sender: &str,
     text: String,
 ) -> anyhow::Result<Option<Outgoing>> {
+    Ok((!told_today(app, what, sender)?).then(|| text_to(sender, text)))
+}
+
+/// Whether they were told this today. From now on they were.
+fn told_today(app: &App, what: &str, sender: &str) -> anyhow::Result<bool> {
     let print = told(what, sender);
     if seen::contains(&app.db, &print)? {
-        return Ok(None);
+        return Ok(true);
     }
     seen::insert(&app.db, &print)?;
-    Ok(Some(text_to(sender, text)))
+    Ok(false)
 }
 
 /// The way in for somebody who is not allowed. Without a waitlist they get no reply.
@@ -264,6 +269,7 @@ fn handle(app: &App, event: InboundEvent) -> anyhow::Result<Vec<Outgoing>> {
             note,
             ..
         } => {
+            let greeting = answers::greet(app, &sender)?;
             let (note_links, note) = links::split_links(note.as_deref().unwrap_or_default());
             let url = url
                 .as_deref()
@@ -287,20 +293,25 @@ fn handle(app: &App, event: InboundEvent) -> anyhow::Result<Vec<Outgoing>> {
                 if reel.source_url.is_none() && reel.caption.is_empty() && reel.note.is_empty() {
                     Some(replies::NOTHING_TO_SAVE.to_string())
                 } else if !within_limit(app, &sender)? {
-                    Some(replies::daily_limit(app.config.daily_limit))
+                    over_the_limit(app, &sender)?
                 } else {
                     save_media(app, &reel)?
                 };
             // Recorded only now: if storing failed, the retry must try again.
             seen::insert(&app.db, &print)?;
-            Ok(reply.map(|r| text_to(&sender, r)).into_iter().collect())
+            Ok(greeting
+                .into_iter()
+                .chain(reply.map(|r| text_to(&sender, r)))
+                .collect())
         }
         InboundEvent::Text { text, .. } => {
             let (found, note) = links::split_links(&text);
             if !found.is_empty() {
+                let greeting = answers::greet(app, &sender)?;
                 let reply = save_links(app, &sender, &message_id, found, &note)?;
                 seen::insert(&app.db, &print)?;
-                return Ok(reply.map(|r| text_to(&sender, r)).into_iter().collect());
+                let reply = reply.map(|r| text_to(&sender, r));
+                return Ok(greeting.into_iter().chain(reply).collect());
             }
             // Commands are recorded first, so a crash can lose one (the user
             // asks again) but never run a delete twice.
@@ -314,7 +325,10 @@ fn handle(app: &App, event: InboundEvent) -> anyhow::Result<Vec<Outgoing>> {
         }
         InboundEvent::Unsupported { .. } => {
             seen::insert(&app.db, &print)?;
-            Ok(vec![text_to(&sender, replies::UNSUPPORTED)])
+            let greeting = answers::greet(app, &sender)?;
+            Ok(vec![
+                greeting.unwrap_or_else(|| text_to(&sender, replies::UNSUPPORTED)),
+            ])
         }
     }
 }
@@ -328,14 +342,19 @@ fn within_limit(app: &App, sender: &str) -> anyhow::Result<bool> {
         .charge(sender, now() / 86_400, app.config.daily_limit)
 }
 
-/// A reel that is new gets no reply here: the worker says what became of it.
+fn over_the_limit(app: &App, sender: &str) -> anyhow::Result<Option<String>> {
+    let limit = app.config.daily_limit;
+    Ok((!told_today(app, "limit", sender)?).then(|| replies::daily_limit(limit)))
+}
+
+/// Saving gets no reply. The worker says so if it fails.
 fn save_media(app: &App, reel: &NewReel) -> anyhow::Result<Option<String>> {
     match app.db.insert_reel(reel)? {
         InsertOutcome::Inserted(_) => {
             app.work.notify_one();
             Ok(None)
         }
-        seen => already_saved(app, seen, reel.source_url.as_deref(), !reel.note.is_empty()),
+        seen => already_saved(app, seen, reel.source_url.as_deref()),
     }
 }
 
@@ -343,7 +362,6 @@ fn already_saved(
     app: &App,
     outcome: InsertOutcome,
     url: Option<&str>,
-    with_note: bool,
 ) -> anyhow::Result<Option<String>> {
     let id = outcome.id();
     let reel = app.db.get_reel(id)?;
@@ -364,20 +382,11 @@ fn already_saved(
             return Ok(None);
         }
     }
-    Ok(Some(match outcome {
-        InsertOutcome::Updated(_) => {
-            app.work.notify_one();
-            if with_note {
-                format!("Added your note to #{id}.")
-            } else {
-                format!("Already saved as #{id}.")
-            }
-        }
-        InsertOutcome::NoteFull(_) => {
-            format!("Already saved as #{id}. Its note is full, so I couldn't add that.")
-        }
-        _ => format!("Already saved as #{id}."),
-    }))
+    if updated {
+        app.work.notify_one();
+    }
+    let full = matches!(outcome, InsertOutcome::NoteFull(_));
+    Ok(full.then(|| format!("Unable to add that to #{id}: its note is full.")))
 }
 
 fn save_links(
@@ -390,7 +399,7 @@ fn save_links(
     let mut lines = Vec::new();
     for (index, link) in (0u32..).zip(found.into_iter().take(MAX_LINKS_PER_MESSAGE)) {
         if !within_limit(app, sender)? {
-            lines.push(replies::daily_limit(app.config.daily_limit));
+            lines.extend(over_the_limit(app, sender)?);
             break;
         }
         let outcome = app.db.insert_reel(&NewReel {
@@ -403,7 +412,7 @@ fn save_links(
         })?;
         match outcome {
             InsertOutcome::Inserted(_) => app.work.notify_one(),
-            seen => lines.extend(already_saved(app, seen, Some(&link), !note.is_empty())?),
+            seen => lines.extend(already_saved(app, seen, Some(&link))?),
         }
     }
     Ok((!lines.is_empty()).then(|| lines.join("\n")))

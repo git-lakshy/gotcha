@@ -219,25 +219,16 @@ impl Db {
         })
     }
 
-    /// Leaves a job until `run_at` without counting this attempt. True if its sender is
-    /// waiting to hear about it and has not been told of the delay yet.
-    pub fn put_off_job(&self, job_id: i64, run_at: i64) -> anyhow::Result<bool> {
+    /// Leaves a job until `run_at` without counting this attempt.
+    pub fn put_off_job(&self, job_id: i64, run_at: i64) -> anyhow::Result<()> {
         self.write(|tx| {
-            let tell = tx
-                .query_row(
-                    "SELECT r.needs_notify AND j.last_error IS NOT ?2
-                       FROM jobs j JOIN reels r ON r.id = j.reel_id WHERE j.id = ?1",
-                    params![job_id, PUT_OFF],
-                    |r| r.get(0),
-                )
-                .optional()?;
             tx.execute(
                 "UPDATE jobs SET attempts = MAX(attempts - 1, 0), run_at = ?2, last_error = ?3,
                         lease_until = NULL, lease_owner = NULL
                   WHERE id = ?1",
                 params![job_id, run_at, PUT_OFF],
             )?;
-            Ok(tell.unwrap_or(false))
+            Ok(())
         })
     }
 

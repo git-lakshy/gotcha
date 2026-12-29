@@ -55,11 +55,7 @@ enum Done {
     Gone,
     /// Kept as a link that nothing is known about.
     LinkOnly,
-    /// Filed; the sender is told if they have not been. `caption_only` means that
-    /// nothing in the video was looked at.
-    Filed {
-        caption_only: bool,
-    },
+    Filed,
 }
 
 struct AbortOnDrop<T>(JoinHandle<T>);
@@ -169,26 +165,19 @@ async fn settle(
     let mut notify = None;
     // Whether the job is over and was still the reel's current one.
     let mut finished = false;
-    // Set when the reel was filed, with whether only its text could be used.
-    let mut filed = None;
     let sender = before.map(|r| r.sender_id.clone());
     match result {
         Ok(done) => {
             let closed = app.db.complete_job(job.id)?;
             finished = closed.existed;
-            match done {
-                Done::Filed { caption_only } if closed.notify => filed = Some(caption_only),
-                Done::LinkOnly if closed.notify => {
-                    notify = sender.map(|to| (to, replies::link_only(job.reel_id)));
-                }
-                _ => {}
+            // A reel that is filed is not worth a message.
+            if closed.notify && matches!(done, Done::LinkOnly) {
+                notify = sender.map(|to| (to, replies::link_only(job.reel_id)));
             }
         }
         Err(StageError::Later(at, e)) => {
             tracing::warn!(reel = job.reel_id, error = %app.redact(e), "put off");
-            if app.db.put_off_job(job.id, at)? {
-                notify = sender.map(|to| (to, replies::put_off(job.reel_id)));
-            }
+            app.db.put_off_job(job.id, at)?;
         }
         Err(e) => {
             let error = app.redact(&e);
@@ -204,11 +193,7 @@ async fn settle(
                     if app.db.job_exists(job.id)? {
                         restore(app, job.reel_id)?;
                     }
-                    let closed = app.db.complete_job(job.id)?;
-                    finished = closed.existed;
-                    if closed.notify {
-                        filed = Some(false);
-                    }
+                    finished = app.db.complete_job(job.id)?.existed;
                 }
                 None => {
                     tracing::warn!(reel = job.reel_id, %error, "giving up");
@@ -229,17 +214,6 @@ async fn settle(
             notify = None;
         }
         Some(reel) => {
-            if let Some(caption_only) = filed
-                && reel.status == ReelStatus::Ready
-            {
-                // Others may still be waiting: several can be shared at once.
-                let stats = app.db.library(&reel.sender_id).stats()?;
-                let first = stats.total - stats.pending - stats.failed == 1;
-                notify = Some((
-                    reel.sender_id.clone(),
-                    replies::processed(&reel, caption_only, first),
-                ));
-            }
             // A reel with a lasting link is sent back as that link, and can be
             // fetched again.
             let linked = reel.source_url.as_deref().and_then(links::lasting);
@@ -647,8 +621,7 @@ async fn attempt(app: &App, job: Job, home: usize, last: bool) -> Result<Done, S
     } else {
         heard
     };
-    let caption_only = problem.is_some() || frames.is_empty();
-    let file = |extraction: Extraction, caption_only| -> Result<Done, StageError> {
+    let file = |extraction: Extraction| -> Result<Done, StageError> {
         let extraction = in_a_folder(extraction, &folders);
         let extraction = if video.is_none() && has_extraction(&reel) {
             keep_what_was_seen(extraction, &reel)
@@ -656,13 +629,13 @@ async fn attempt(app: &App, job: Job, home: usize, last: bool) -> Result<Done, S
             extraction
         };
         Ok(if save(app, &reel, &transcript, &extraction)? {
-            Done::Filed { caption_only }
+            Done::Filed
         } else {
             Done::Gone
         })
     };
     let error = match watched {
-        Ok(extraction) => return file(extraction, caption_only),
+        Ok(extraction) => return file(extraction),
         Err(e) if e.worth_waiting(last) => return Err(e),
         Err(e) => e,
     };
@@ -680,7 +653,7 @@ async fn attempt(app: &App, job: Job, home: usize, last: bool) -> Result<Done, S
         ..input
     };
     match app.services.fallback.extract(input).await {
-        Ok(extraction) => file(extraction, true),
+        Ok(extraction) => file(extraction),
         Err(_) => {
             // Keep the transcript and a summary even though the job has failed.
             save(app, &reel, &transcript, &bare_extraction(&reel))?;
