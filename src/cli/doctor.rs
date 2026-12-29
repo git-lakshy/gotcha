@@ -13,7 +13,6 @@ use reel_watcher::{
 
 use super::setup::{build_services, open_store};
 
-/// Says what is missing without ever printing a secret.
 pub(super) async fn doctor() -> anyhow::Result<()> {
     let config = match Config::from_env() {
         Ok(config) => config,

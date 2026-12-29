@@ -55,3 +55,4 @@ See [instagram.md](instagram.md). Set either the Zernio key or the `IG_` ones.
 | `MEDIA_HOSTS` | `fbsbx.com,fbcdn.net,cdninstagram.com` | Where videos may be downloaded from |
 | `DATA_DIR`, `BIND_ADDR` | `data`, `127.0.0.1:8080` | Fixed in `compose.yaml` when it runs in Docker |
 | `RUST_LOG` | `info` | How much is logged |
+| `GEMINI_BASE_URL`, `WORKERS_AI_BASE_URL`, `ZERNIO_BASE_URL` | | Only to go through a proxy, or for tests |

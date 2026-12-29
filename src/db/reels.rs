@@ -46,7 +46,7 @@ pub struct Deleted {
     pub rewritten: usize,
 }
 
-#[derive(Debug, Clone, Default, serde::Serialize)]
+#[derive(Debug, Clone, Default)]
 pub struct Stats {
     pub total: u64,
     pub pending: u64,
@@ -515,7 +515,7 @@ fn drop_unsent_words(tx: &Transaction<'_>, id: i64) -> anyhow::Result<bool> {
     Ok(true)
 }
 
-/// Deletes reels, with everything that refers to them, and their cached places.
+/// Deletes reels, with everything that refers to them.
 pub(super) fn delete_reels(tx: &Transaction<'_>, ids: &[i64]) -> anyhow::Result<Deleted> {
     let mut deleted = Deleted::default();
     for &id in ids {

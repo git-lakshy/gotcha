@@ -84,7 +84,7 @@ pub struct Reel {
     pub caption: String,
     pub note: String,
     pub transcript: String,
-    /// What it is in a few words. Empty for reels from before there were titles.
+    /// What it is in a few words. Empty when nothing named it.
     pub title: String,
     pub summary: String,
     pub category: Category,

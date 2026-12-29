@@ -11,7 +11,7 @@ RUN mkdir src && echo 'fn main() {}' > src/main.rs && touch src/lib.rs \
 COPY src src
 RUN touch src/main.rs src/lib.rs && cargo build --release --locked
 
-# These tools read files made by strangers, so they get only what src/media.rs
+# These tools read files made by strangers, so they get only what src/saving/media.rs
 # asks for, and no network.
 FROM alpine:3.25 AS ffmpeg
 ARG FFMPEG=9.1
