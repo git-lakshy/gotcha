@@ -19,8 +19,13 @@ ARG FFMPEG=9.1
 ARG FFMPEG_SHA512=9f1578270ebe924fad8309d254b6adbef9a710d0d5a8a78628b94ef01ae0f8ce9286a780901d9aa37f663d26c685acffaa8f4c2d6ffce956a06b6a0928d2cf96
 RUN apk add --no-cache build-base nasm pkgconf x264-dev opus-dev dav1d-dev zlib-dev
 WORKDIR /src
-RUN wget -qO ffmpeg.tar.xz https://ffmpeg.org/releases/ffmpeg-$FFMPEG.tar.xz \
-    && echo "$FFMPEG_SHA512  ffmpeg.tar.xz" | sha512sum -c - \
+# Its own site turns some build machines away, so there are other places to get it from.
+RUN for from in https://ffmpeg.org/releases https://sources.buildroot.net/ffmpeg \
+        https://distfiles.alpinelinux.org/distfiles/v3.25; do \
+      wget -T 60 -qO ffmpeg.tar.xz "$from/ffmpeg-$FFMPEG.tar.xz" \
+        && echo "$FFMPEG_SHA512  ffmpeg.tar.xz" | sha512sum -c - \
+        && break; \
+    done \
     && tar xf ffmpeg.tar.xz --strip-components 1
 RUN ./configure --prefix=/usr --enable-shared --disable-static \
       --disable-everything --disable-autodetect --disable-network --disable-avdevice \
