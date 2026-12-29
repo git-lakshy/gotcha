@@ -1,5 +1,3 @@
-use crate::app::text::one_line;
-
 /// Removes characters that are invisible inside words and settles the two encodings
 /// of Devanagari nukta letters, so indexed text and queries agree.
 pub(crate) fn searchable(s: &str) -> String {
@@ -36,17 +34,4 @@ pub(crate) fn fold(s: &str) -> String {
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ")
-}
-
-pub(crate) fn place_query(name: &str, city: Option<&str>, country: Option<&str>) -> Option<String> {
-    let name = one_line(name, 200);
-    if name.is_empty() {
-        return None;
-    }
-    let rest = [city, country].into_iter().flatten();
-    let parts: Vec<String> = std::iter::once(name)
-        .chain(rest.map(|p| one_line(p, 100)))
-        .filter(|p| !p.is_empty())
-        .collect();
-    Some(parts.join(", "))
 }

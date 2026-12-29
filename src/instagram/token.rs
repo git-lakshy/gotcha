@@ -1,0 +1,151 @@
+//! Keeps the access token of a Meta app of your own fresh.
+
+use std::{sync::Arc, time::Duration};
+
+use async_trait::async_trait;
+use sha2::{Digest, Sha256};
+use tokio::sync::watch;
+
+use super::{Meta, meta::RefreshedToken};
+use crate::{
+    app::{App, stopped},
+    config::Secret,
+    db::Db,
+    error::StageError,
+    types::now,
+};
+
+const DAY: i64 = 86_400;
+const KV_TOKEN: &str = "ig_token";
+const KV_TOKEN_ENV: &str = "ig_token_env_sha256";
+const KV_NEXT_REFRESH: &str = "ig_token_next_refresh";
+
+#[async_trait]
+pub trait TokenRefresher: Send + Sync {
+    async fn refresh(&self) -> Result<RefreshedToken, StageError>;
+    fn adopt(&self, token: Secret);
+}
+
+#[async_trait]
+impl TokenRefresher for Meta {
+    async fn refresh(&self) -> Result<RefreshedToken, StageError> {
+        self.refresh_token().await
+    }
+    fn adopt(&self, token: Secret) {
+        self.set_token(token);
+    }
+}
+
+fn token_hash(token: &Secret) -> String {
+    hex::encode(Sha256::digest(token.expose().as_bytes()))
+}
+
+/// The token to start with. A refreshed one is kept in the database, but only
+/// while `IG_ACCESS_TOKEN` is unchanged: a new token in `.env` wins.
+pub fn startup_token(db: &Db, env: &Secret, now: i64) -> anyhow::Result<Secret> {
+    let env_hash = token_hash(env);
+    if db.kv_get(KV_TOKEN_ENV)?.as_deref() == Some(env_hash.as_str())
+        && let Some(stored) = db.kv_get(KV_TOKEN)?.filter(|t| !t.is_empty())
+    {
+        return Ok(Secret::new(stored));
+    }
+    db.kv_set_many(&[
+        (KV_TOKEN, env.expose()),
+        // Instagram only refreshes tokens that are at least a day old.
+        (KV_NEXT_REFRESH, &(now + DAY).to_string()),
+        (KV_TOKEN_ENV, &env_hash),
+    ])?;
+    Ok(env.clone())
+}
+
+/// Seconds until the refresh after a successful one: weekly, sooner if the token
+/// is short-lived, never within a day.
+fn next_interval(expires_in_secs: u64) -> i64 {
+    let week = 7 * DAY;
+    match i64::try_from(expires_in_secs / 2) {
+        Ok(0) | Err(_) => week,
+        Ok(half) => half.clamp(DAY, week),
+    }
+}
+
+pub async fn refresh_if_due(
+    app: &App,
+    client: &dyn TokenRefresher,
+    now: i64,
+) -> anyhow::Result<()> {
+    let db = &app.db;
+    // The stored record belongs to whichever `IG_ACCESS_TOKEN` was seen last. A
+    // process started with an older one must leave it alone.
+    let mine = app
+        .config
+        .instagram
+        .as_ref()
+        .map(|i| token_hash(&i.access_token))
+        .unwrap_or_default();
+    if db.kv_get(KV_TOKEN_ENV)?.as_deref() != Some(mine.as_str()) {
+        return Ok(());
+    }
+    let due = db
+        .kv_get(KV_NEXT_REFRESH)?
+        .and_then(|v| v.parse::<i64>().ok());
+    let Some(due) = due else {
+        let next = (now + DAY).to_string();
+        db.kv_set_guarded(KV_TOKEN_ENV, &mine, &[(KV_NEXT_REFRESH, &next)])?;
+        return Ok(());
+    };
+    if now < due {
+        return Ok(());
+    }
+    match client.refresh().await {
+        Ok(token) => {
+            let next = (now + next_interval(token.expires_in_secs)).to_string();
+            // Checked again: `.env` may have been replaced during the request.
+            db.kv_set_guarded(
+                KV_TOKEN_ENV,
+                &mine,
+                &[
+                    (KV_TOKEN, token.access_token.expose()),
+                    (KV_NEXT_REFRESH, &next),
+                ],
+            )?;
+            client.adopt(token.access_token);
+            tracing::info!("refreshed the Instagram token");
+        }
+        Err(e) => {
+            let next = (now + DAY / 4).to_string();
+            db.kv_set_guarded(KV_TOKEN_ENV, &mine, &[(KV_NEXT_REFRESH, &next)])?;
+            tracing::warn!(error = %app.redact(e), "could not refresh the Instagram token; trying again in 6 hours");
+        }
+    }
+    Ok(())
+}
+
+pub async fn token_loop(
+    app: Arc<App>,
+    client: Arc<dyn TokenRefresher>,
+    mut shutdown: watch::Receiver<bool>,
+) {
+    loop {
+        if let Err(e) = refresh_if_due(&app, client.as_ref(), now()).await {
+            tracing::error!(error = %app.redact(e), "token upkeep failed");
+        }
+        tokio::select! {
+            () = tokio::time::sleep(Duration::from_secs(3600)) => {}
+            () = stopped(&mut shutdown) => break,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn refresh_interval_stays_sensible() {
+        assert_eq!(next_interval(60 * DAY as u64), 7 * DAY);
+        assert_eq!(next_interval(4 * DAY as u64), 2 * DAY);
+        assert_eq!(next_interval(60), DAY);
+        assert_eq!(next_interval(0), 7 * DAY);
+        assert_eq!(next_interval(u64::MAX), 7 * DAY);
+    }
+}

@@ -10,14 +10,15 @@ use std::path::PathBuf;
 use anyhow::{Context, bail};
 use clap::{Parser, Subcommand};
 
-use reel_bot::{
-    app::{files, replies},
+use reel_watcher::{
+    chat::replies,
     config::Config,
-    search::SearchQuery,
+    db::search::SearchQuery,
+    saving::files,
     types::{Category, Reel, now},
 };
 
-use setup::{build_app, instagram_client, open_store, zernio_client};
+use setup::{build_app, find_account, instagram_client, open_store, zernio_client};
 
 #[derive(Parser)]
 #[command(version, about = "Search the Instagram reels you send to your bot")]
@@ -28,9 +29,9 @@ pub struct Cli {
 
 #[derive(Subcommand)]
 pub enum Command {
-    /// Run the webhook server and worker (the default).
+    /// Run the bot (the default).
     Serve,
-    /// Index a local video or an Instagram link; no Instagram account needed.
+    /// Save a local video or an Instagram link; no Instagram account needed.
     Add {
         #[arg(value_name = "FILE_OR_LINK")]
         file: PathBuf,
@@ -59,7 +60,7 @@ pub enum Command {
     Reprocess { id: i64 },
     /// Have messages to the Instagram account delivered to this server.
     Subscribe,
-    /// List the people who joined, and how much each keeps.
+    /// List the people who were let in, and how much each keeps.
     People,
     /// Print the id of the connected Instagram account.
     Whoami,
@@ -71,7 +72,7 @@ pub async fn run(command: Command) -> anyhow::Result<()> {
     if matches!(command, Command::Doctor) {
         return doctor::doctor().await;
     }
-    let config = Config::from_env()?;
+    let mut config = Config::from_env()?;
     match command {
         Command::Serve => serve::serve(config).await,
         Command::Add {
@@ -126,7 +127,11 @@ pub async fn run(command: Command) -> anyhow::Result<()> {
         }
         Command::People => {
             let people = open_store(&config)?.people()?;
-            println!("{} of {} places taken", people.len(), config.max_people);
+            println!(
+                "{} let in by writing, at most {}",
+                people.len(),
+                config.max_people
+            );
             for (sender, joined, reels) in people {
                 let days = (now() - joined) / 86_400;
                 println!("{sender}  {reels} reels, joined {days} days ago");
@@ -134,6 +139,7 @@ pub async fn run(command: Command) -> anyhow::Result<()> {
             Ok(())
         }
         Command::Subscribe if config.zernio.is_some() => {
+            find_account(&mut config).await?;
             let zernio = zernio_client(&config)?.context("Zernio is not configured")?;
             let base = config
                 .public_base_url

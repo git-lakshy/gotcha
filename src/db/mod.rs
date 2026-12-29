@@ -7,6 +7,7 @@ mod people;
 mod places;
 mod reels;
 mod schema;
+pub mod search;
 #[cfg(test)]
 mod tests;
 pub(crate) mod text;
@@ -22,7 +23,6 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension, Transaction, Transactio
 
 pub use jobs::{Closed, Job, Taken};
 pub use people::{Joined, list_key};
-pub use places::{MapPlace, PendingPlace};
 pub(crate) use reels::load_reels;
 pub use reels::{Deleted, InsertOutcome, Stats};
 

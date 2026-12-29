@@ -1,3 +1,5 @@
+//! Every setting, read from the environment (`.env`).
+
 use std::{collections::HashSet, net::SocketAddr, path::PathBuf};
 
 use anyhow::{Context, bail};
@@ -85,17 +87,9 @@ pub struct Config {
     pub bind_addr: SocketAddr,
     /// `https://...` origin under which this server is reachable, without a trailing slash.
     pub public_base_url: Option<String>,
-    pub api_token: Option<Secret>,
+    /// Let in always, and nobody else unless `max_people` says so.
     pub allowed_senders: HashSet<String>,
-    /// Anyone who messages the bot gets a library, not just `allowed_senders`.
-    pub open_signup: bool,
-    /// Where people who are not in are sent. Without it they get no reply.
-    pub waitlist_url: Option<String>,
-    /// The bot's own account, like `@name`. Greetings ask people to follow it.
-    pub username: Option<String>,
-    /// Reels a day from one person who is not in `allowed_senders`.
-    pub daily_limit: u32,
-    /// How many people may join by themselves, `allowed_senders` not counted.
+    /// How many people are let in by writing to the bot, `allowed_senders` not counted.
     pub max_people: u32,
     /// Look up the video behind a pasted Instagram link.
     pub open_links: bool,
@@ -109,16 +103,12 @@ pub struct Config {
     pub llm_base_url: Option<String>,
     pub llm_model: String,
     pub llm_effort: String,
-    pub geocoder: bool,
-    pub geocoder_base_url: String,
     pub keep_videos: bool,
     pub max_video_bytes: u64,
     pub media_hosts: Vec<String>,
     pub instagram: Option<InstagramConfig>,
     pub zernio: Option<ZernioConfig>,
 }
-
-const MIN_API_TOKEN_LEN: usize = 32;
 
 impl Config {
     pub fn from_env() -> anyhow::Result<Self> {
@@ -139,14 +129,6 @@ impl Config {
                 Some(_) => bail!("{k} must be true or false"),
             }
         };
-
-        let api_token = get("API_TOKEN");
-        if api_token
-            .as_ref()
-            .is_some_and(|t| t.len() < MIN_API_TOKEN_LEN)
-        {
-            bail!("API_TOKEN must be at least {MIN_API_TOKEN_LEN} characters");
-        }
 
         let anthropic_api_key = get("ANTHROPIC_API_KEY").map(Secret);
         let workers_ai = match (get("WORKERS_AI_ACCOUNT"), get("WORKERS_AI_TOKEN")) {
@@ -256,21 +238,6 @@ impl Config {
             }
         }
 
-        let waitlist_url = get("WAITLIST_URL");
-        if let Some(u) = &waitlist_url
-            && !url::Url::parse(u).is_ok_and(|u| u.scheme() == "https")
-        {
-            bail!("WAITLIST_URL must be an https URL");
-        }
-
-        let username = get("BOT_USERNAME").map(|name| format!("@{}", name.trim_start_matches('@')));
-        if let Some(name) = &username {
-            let allowed = |b: u8| b.is_ascii_alphanumeric() || b"._".contains(&b);
-            if !(2..=31).contains(&name.len()) || !name.bytes().skip(1).all(allowed) {
-                bail!("BOT_USERNAME must be an Instagram username, like my.bot");
-            }
-        }
-
         let max_video_mb: u64 = match get("MAX_VIDEO_MB") {
             None => 100,
             Some(v) => v.parse().context("MAX_VIDEO_MB must be a number")?,
@@ -295,6 +262,15 @@ impl Config {
             bail!("MEDIA_HOSTS entries must be domain names");
         }
 
+        let allowed_senders: HashSet<String> = list(get("ALLOWED_SENDER_IDS").unwrap_or_default())
+            .into_iter()
+            .collect();
+        let max_people = match get("MAX_PEOPLE") {
+            Some(v) => v.parse().context("MAX_PEOPLE must be a number")?,
+            None if allowed_senders.is_empty() => 1,
+            None => 0,
+        };
+
         Ok(Self {
             data_dir: get("DATA_DIR").unwrap_or_else(|| "data".into()).into(),
             bind_addr: get("BIND_ADDR")
@@ -302,21 +278,8 @@ impl Config {
                 .parse()
                 .context("BIND_ADDR must look like 127.0.0.1:8080")?,
             public_base_url,
-            api_token: api_token.map(Secret),
-            allowed_senders: list(get("ALLOWED_SENDER_IDS").unwrap_or_default())
-                .into_iter()
-                .collect(),
-            open_signup: flag("OPEN_SIGNUP", false)?,
-            waitlist_url,
-            username,
-            daily_limit: match get("DAILY_LIMIT") {
-                None => 20,
-                Some(v) => v.parse().context("DAILY_LIMIT must be a number")?,
-            },
-            max_people: match get("MAX_PEOPLE") {
-                None => 50,
-                Some(v) => v.parse().context("MAX_PEOPLE must be a number")?,
-            },
+            allowed_senders,
+            max_people,
             open_links: flag("OPEN_LINKS", true)?,
             llm_model: get("LLM_MODEL").unwrap_or_else(|| "claude-haiku-5-5".into()),
             providers,
@@ -326,11 +289,6 @@ impl Config {
             llm_api_key: get("LLM_API_KEY").map(Secret),
             llm_base_url: get("LLM_BASE_URL").map(trim_slash),
             llm_effort: get("LLM_EFFORT").unwrap_or_else(|| "low".into()),
-            geocoder: flag("GEOCODER", true)?,
-            geocoder_base_url: trim_slash(
-                get("GEOCODER_BASE_URL")
-                    .unwrap_or_else(|| "https://nominatim.openstreetmap.org".into()),
-            ),
             keep_videos: flag("KEEP_VIDEOS", true)?,
             max_video_bytes: max_video_mb * 1024 * 1024,
             media_hosts,
@@ -347,11 +305,6 @@ impl Config {
             .as_ref()
             .map(|i| &i.app_secret)
             .or(self.zernio.as_ref().map(|z| &z.api_key))
-    }
-
-    /// Whether this person may use the bot at all.
-    pub fn allows(&self, sender: &str) -> bool {
-        self.open_signup || self.allowed_senders.contains(sender)
     }
 }
 
@@ -374,15 +327,16 @@ mod tests {
         let c = load(&[]).unwrap();
         assert!(c.bind_addr.ip().is_loopback());
         assert!(c.allowed_senders.is_empty());
-        assert!(c.api_token.is_none() && c.instagram.is_none());
-        assert!(!c.allows("1"), "nobody is let in by default");
+        assert!(c.instagram.is_none());
+        assert_eq!(c.max_people, 1, "only the owner");
+        let listed = load(&[("ALLOWED_SENDER_IDS", "1, 2")]).unwrap();
+        assert_eq!((listed.allowed_senders.len(), listed.max_people), (2, 0));
         assert_eq!(c.providers, [LlmProvider::Heuristic]);
         assert_eq!(c.llm_model, "claude-haiku-5-5");
     }
 
     #[test]
     fn rejects_unsafe_settings() {
-        assert!(load(&[("API_TOKEN", "short")]).is_err());
         assert!(load(&[("PUBLIC_BASE_URL", "http://x.example")]).is_err());
         assert!(load(&[("IG_APP_SECRET", "s")]).is_err());
         assert!(load(&[("MEDIA_HOSTS", "com")]).is_err());
@@ -411,12 +365,7 @@ mod tests {
         assert_eq!(c.providers, [LlmProvider::Cloudflare, LlmProvider::Gemini]);
         let c = load(&[&both[..], &[("LLM_PROVIDER", " Gemini ")]].concat()).unwrap();
         assert_eq!(c.providers, [LlmProvider::Gemini]);
-        assert!(load(&[("DAILY_LIMIT", "-1")]).is_err());
-        assert!(load(&[("BOT_USERNAME", "https://x.example")]).is_err());
-        for name in ["my.bot", "@my.bot"] {
-            let c = load(&[("BOT_USERNAME", name)]).unwrap();
-            assert_eq!(c.username.as_deref(), Some("@my.bot"));
-        }
+        assert!(load(&[("MAX_PEOPLE", "-1")]).is_err());
     }
 
     #[test]

@@ -4,12 +4,7 @@ use std::collections::HashSet;
 
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 
-use super::{
-    Db, MAX_LIMIT, MAX_TERM,
-    jobs::queue,
-    places::{prune_geocode_cache, replace_places},
-    query_ids, text,
-};
+use super::{Db, MAX_LIMIT, MAX_TERM, jobs::queue, places::replace_places, query_ids, text};
 use crate::types::{Category, Extraction, NewReel, Place, Reel, ReelStatus, now, truncate};
 
 // Generous bounds that only stop a runaway model or client from bloating the database.
@@ -118,7 +113,7 @@ impl Db {
             format!("%{escaped}%")
         };
         let pattern = like(&needle);
-        let other = crate::search::other_name(&needle).map_or_else(|| pattern.clone(), like);
+        let other = super::search::other_name(&needle).map_or_else(|| pattern.clone(), like);
         let conn = self.lock();
         let ids = query_ids(
             &conn,
@@ -287,9 +282,6 @@ impl Db {
             }
             let mut deleted = delete_reels(tx, &doomed)?;
             deleted.rewritten = rewritten;
-            if rewritten > 0 {
-                prune_geocode_cache(tx)?;
-            }
             Ok(deleted)
         })?;
         self.flush_deleted(deleted.count + deleted.rewritten);
@@ -348,7 +340,7 @@ fn load_reel(conn: &Connection, id: i64) -> anyhow::Result<Option<Reel>> {
         return Ok(None);
     };
     let mut stmt = conn.prepare_cached(
-        "SELECT id, reel_id, name, city, country, lat, lon
+        "SELECT id, reel_id, name, city, country
            FROM places WHERE reel_id = ?1 ORDER BY position, id",
     )?;
     let rows = stmt.query_map([id], |r| {
@@ -358,8 +350,6 @@ fn load_reel(conn: &Connection, id: i64) -> anyhow::Result<Option<Reel>> {
             name: r.get(2)?,
             city: r.get(3)?,
             country: r.get(4)?,
-            lat: r.get(5)?,
-            lon: r.get(6)?,
         })
     })?;
     reel.places = rows.collect::<Result<_, _>>()?;
@@ -539,9 +529,6 @@ pub(super) fn delete_reels(tx: &Transaction<'_>, ids: &[i64]) -> anyhow::Result<
         deleted
             .files
             .extend(files.into_iter().flatten().filter(|f| !f.is_empty()));
-    }
-    if deleted.count > 0 {
-        prune_geocode_cache(tx)?;
     }
     Ok(deleted)
 }

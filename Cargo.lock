@@ -1355,7 +1355,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "reel-bot"
+name = "reel-watcher"
 version = "0.1.0"
 dependencies = [
  "anthropic",

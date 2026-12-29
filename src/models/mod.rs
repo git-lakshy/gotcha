@@ -15,8 +15,8 @@ use std::{collections::HashSet, sync::Arc};
 use async_trait::async_trait;
 
 use crate::{
+    chat::defang,
     config::{Config, LlmProvider},
-    defang::defang,
     error::StageError,
     types::{ExtractedPlace, Extraction, ExtractionInput, truncate},
 };

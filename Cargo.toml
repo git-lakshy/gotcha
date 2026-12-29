@@ -1,5 +1,5 @@
 [package]
-name = "reel-bot"
+name = "reel-watcher"
 version = "0.1.0"
 edition = "2024"
 description = "An Instagram bot that watches the reels you send it and finds them again"

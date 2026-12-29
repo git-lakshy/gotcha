@@ -39,10 +39,10 @@ states them or they are certain from the rest of the reel, and null otherwise. D
 place from how something looks; leave the list empty only when no place is named.
 - category: the one that fits best. food (dishes, recipes, eateries), travel (destinations, trips, \
 sights, stays), shopping (products, clothes, shops, deals), fitness (exercise, health), tech \
-(gadgets, software), learning (tutorials, facts, study, money, career), entertainment (comedy, \
-music, dance, films, games, sport), other (its subject is clear but none of these fit), or missed \
+(gadgets, software, electronics, things to build), learning (facts, study, money, career), \
+entertainment (comedy, music, dance, films, games, sport), other (its subject is clear but none of these fit), or missed \
 (the frames, caption, note and transcript together do not show what it is about). Use missed only \
-when you cannot tell; do not guess.
+when you cannot tell; do not guess. A tutorial goes with its subject: how to solder is tech.
 - title: what it is in two to six words, the way a friend would name it, such as \"Crispy chilli \
 garlic chicken\", \"Three small PC games\" or \"Street food in Kyoto\". Name the thing itself, never \"a \
 person\", \"a guide\" or \"a video\", and use no full stop.

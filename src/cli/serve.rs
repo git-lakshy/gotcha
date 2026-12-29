@@ -5,29 +5,30 @@ use std::{sync::Arc, time::Duration};
 use anyhow::Context;
 use tokio::{sync::watch, task::JoinSet};
 
-use reel_bot::{
-    app::{
-        self,
-        background::{self, TokenRefresher},
-        files, inbox, server, worker,
-    },
+use reel_watcher::{
+    app,
     config::{Config, LlmProvider},
-    instagram::public,
-    media,
+    instagram::{
+        inbox, public,
+        token::{self, TokenRefresher},
+    },
+    saving::{files, media, worker},
+    server,
 };
 
-use super::setup::{build_app, build_geocoder, instagram_client, open_store};
+use super::setup::{build_app, find_account, instagram_client, open_store};
 
 /// Longer than the worker's own grace for its current job.
 const STOP_TIMEOUT: Duration = Duration::from_secs(30);
 
-pub(super) async fn serve(config: Config) -> anyhow::Result<()> {
+pub(super) async fn serve(mut config: Config) -> anyhow::Result<()> {
     media::check_tools()
         .await
         .context("ffmpeg and ffprobe are required")?;
     if config.open_links && !public::available().await {
         tracing::warn!("yt-dlp does not run here, so pasted links cannot be opened");
     }
+    find_account(&mut config).await?;
     let db = open_store(&config)?;
     // Bound first: if another instance holds the port, its leases stay its own.
     let listener = tokio::net::TcpListener::bind(config.bind_addr)
@@ -38,7 +39,6 @@ pub(super) async fn serve(config: Config) -> anyhow::Result<()> {
     let stopped = shutdown_signal()?;
     let client = instagram_client(&config, &db)?;
     warn_about_gaps(&config);
-    let geocoder = build_geocoder(&config)?;
     let app = build_app(config, db, client.clone())?;
 
     let mut tasks = JoinSet::new();
@@ -56,16 +56,9 @@ pub(super) async fn serve(config: Config) -> anyhow::Result<()> {
     }
     if let Some(client) = client {
         let refresher: Arc<dyn TokenRefresher> = client;
-        tasks.spawn(background::token_loop(
+        tasks.spawn(token::token_loop(
             Arc::clone(&app),
             refresher,
-            stopped.clone(),
-        ));
-    }
-    if let Some(geocoder) = geocoder {
-        tasks.spawn(background::geocode_loop(
-            Arc::clone(&app),
-            geocoder,
             stopped.clone(),
         ));
     }
@@ -121,23 +114,19 @@ fn shutdown_signal() -> anyhow::Result<watch::Receiver<bool>> {
 }
 
 fn warn_about_gaps(config: &Config) {
-    match &config.zernio {
-        Some(z) if z.account_id.is_none() => tracing::warn!(
-            "ZERNIO_ACCOUNT_ID IS NOT SET: nobody is answered. Run whoami to see the id."
-        ),
-        None if config.instagram.is_none() => tracing::warn!(
-            "INSTAGRAM IS NOT CONNECTED: no messages in or out. Set ZERNIO_API_KEY and ZERNIO_ACCOUNT_ID, or the IG_ settings of your own Meta app."
-        ),
-        _ => {}
+    if config.zernio.is_none() && config.instagram.is_none() {
+        tracing::warn!(
+            "INSTAGRAM IS NOT CONNECTED: no messages in or out. Set ZERNIO_API_KEY, or the IG_ settings of your own Meta app."
+        );
     }
     if config.providers == [LlmProvider::Heuristic] {
         tracing::warn!(
             "NO MODEL IS SET: videos are not looked at, reels are filed by their words only. Set GEMINI_API_KEY, or WORKERS_AI_ACCOUNT and WORKERS_AI_TOKEN (both free)."
         );
     }
-    if config.allowed_senders.is_empty() && !config.open_signup {
+    if config.allowed_senders.is_empty() && config.max_people == 0 {
         tracing::warn!(
-            "ALLOWED_SENDER_IDS IS EMPTY: every message is ignored. Message the bot, then add the sender id this log prints, or set OPEN_SIGNUP=true."
+            "NOBODY IS LET IN: MAX_PEOPLE is 0 and ALLOWED_SENDER_IDS is empty, so every message is ignored."
         );
     }
     if config.public_base_url.is_none() {

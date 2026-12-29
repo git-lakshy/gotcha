@@ -1,0 +1,327 @@
+//! What a message does: it is saved, or it is a command to answer.
+//!
+//! [`ingest`] does the storage work synchronously and returns the replies, so
+//! that a delivery can be acknowledged before anything is sent.
+
+use crate::{
+    app::{App, lock},
+    db::{InsertOutcome, Joined},
+    instagram::{InboundEvent, links, parse_events},
+    saving::files,
+    types::{NewReel, ReelStatus, now, truncate},
+};
+
+use super::{
+    answers, commands,
+    outgoing::{Outgoing, text_to},
+    replies,
+    seen::{self, Fingerprint},
+};
+
+const MAX_CAPTION_BYTES: usize = 4000;
+const MAX_NOTE_BYTES: usize = 2000;
+const MAX_LINKS_PER_MESSAGE: usize = 10;
+
+/// Whether an event is meant for the bot, and not its own or another account's.
+fn is_for_us(app: &App, sender: &str, recipient: &str) -> bool {
+    let account = app
+        .config
+        .instagram
+        .as_ref()
+        .and_then(|i| i.account_id.as_deref());
+    let Some(account) = account else {
+        return true;
+    };
+    if sender == account {
+        return false;
+    }
+    if recipient != account && first_time(app, format!("recipient {recipient}")) {
+        tracing::warn!(recipient = ?recipient, "ignoring events for an account that is not IG_ACCOUNT_ID");
+    }
+    recipient == account
+}
+
+/// Lets in who is listed in `ALLOWED_SENDER_IDS`. Without a list, whoever writes
+/// first gets a place, up to `MAX_PEOPLE`.
+fn let_in(app: &App, sender: &str) -> anyhow::Result<bool> {
+    if app.is_in(sender)? {
+        return Ok(true);
+    }
+    // Debug formatting escapes anything odd in the id.
+    let shown = truncate(sender, 64);
+    if app.config.max_people > 0
+        && app.db.join(sender, now(), app.config.max_people)? != Joined::Full
+    {
+        tracing::info!(sender = ?shown, "let somebody in; reel-watcher people lists everyone");
+        return Ok(true);
+    }
+    if first_time(app, format!("sender {sender}")) {
+        tracing::warn!(
+            sender = ?shown,
+            "ignoring somebody who is not let in; to let them in, add this id to ALLOWED_SENDER_IDS or raise MAX_PEOPLE in .env, and restart"
+        );
+    }
+    Ok(false)
+}
+
+/// Whether this person is known not to be let in. Reading what they write would only
+/// use up requests, which spam must not take from everybody else.
+pub(crate) fn is_shut_out(app: &App, sender: &str) -> anyhow::Result<bool> {
+    let refused = lock(&app.strangers).contains(&format!("sender {sender}"));
+    Ok(refused && !app.is_in(sender)?)
+}
+
+/// True once per `what`, with a ceiling so that strangers cannot grow memory.
+fn first_time(app: &App, what: String) -> bool {
+    let mut logged = lock(&app.strangers);
+    logged.len() < 1000 && what.len() < 100 && logged.insert(what)
+}
+
+fn parties(event: &InboundEvent) -> (&str, &str, &str) {
+    match event {
+        InboundEvent::Media {
+            sender_id,
+            recipient_id,
+            message_id,
+            ..
+        }
+        | InboundEvent::Text {
+            sender_id,
+            recipient_id,
+            message_id,
+            ..
+        }
+        | InboundEvent::Deleted {
+            sender_id,
+            recipient_id,
+            message_id,
+        }
+        | InboundEvent::Unsupported {
+            sender_id,
+            recipient_id,
+            message_id,
+        } => (sender_id, recipient_id, message_id),
+    }
+}
+
+fn unsent(sender: &str, message_id: &str) -> Fingerprint {
+    Fingerprint::new(&["unsent", sender, message_id])
+}
+
+fn handled(event: &InboundEvent) -> Fingerprint {
+    let (sender, _, message_id) = parties(event);
+    match event {
+        InboundEvent::Media { index, .. } => {
+            Fingerprint::new(&["media", sender, message_id, &index.to_string()])
+        }
+        InboundEvent::Text { .. } => Fingerprint::new(&["text", sender, message_id]),
+        InboundEvent::Deleted { .. } => unsent(sender, message_id),
+        InboundEvent::Unsupported { .. } => Fingerprint::new(&["unsupported", sender, message_id]),
+    }
+}
+
+/// What the server does with one signed delivery. An error means it should be
+/// delivered again.
+///
+/// This works on the database while holding a lock, so call it off the async
+/// runtime.
+pub fn ingest(app: &App, body: &[u8]) -> anyhow::Result<(Vec<Outgoing>, bool)> {
+    let events = match parse_events(body) {
+        Ok(events) => events,
+        // Sending it again would not make it readable.
+        Err(e) => {
+            tracing::warn!(error = %app.redact(format!("{e:#}")), "unreadable webhook payload");
+            return Ok((Vec::new(), true));
+        }
+    };
+    let _one_at_a_time = lock(&app.events);
+    let mut replies = Vec::new();
+    let mut allowed = Vec::new();
+    for event in events {
+        let (sender, recipient, message_id) = parties(&event);
+        // Without a message id nothing can be deduplicated or unsent safely.
+        if message_id.is_empty() || !is_for_us(app, sender, recipient) {
+            continue;
+        }
+        // Taking a message back is no reason to let somebody in, and neither is a
+        // late copy of a message that was taken back.
+        let enters = !matches!(event, InboundEvent::Deleted { .. })
+            && !seen::contains(&app.db, &unsent(sender, message_id))?;
+        if app.is_in(sender)? || (enters && let_in(app, sender)?) {
+            allowed.push(event);
+        }
+    }
+
+    let mut ok = true;
+    for event in allowed {
+        match handle(app, event) {
+            Ok(more) => replies.extend(more),
+            Err(e) => {
+                tracing::error!(error = %app.redact(format!("{e:#}")), "could not handle an event");
+                ok = false;
+            }
+        }
+    }
+    Ok((replies, ok))
+}
+
+/// Handles one event from an allowed sender. An error means nothing was recorded
+/// as handled, so the same delivery can be processed again.
+fn handle(app: &App, event: InboundEvent) -> anyhow::Result<Vec<Outgoing>> {
+    let (sender, _, message_id) = parties(&event);
+    let (sender, message_id) = (sender.to_string(), message_id.to_string());
+    let print = handled(&event);
+    // An unsend can overtake a retried delivery of the message it removed.
+    let unsent = unsent(&sender, &message_id);
+
+    match event {
+        InboundEvent::Deleted { .. } => {
+            seen::insert(&app.db, &unsent)?;
+            let deleted = app.db.delete_by_message(&sender, &message_id)?;
+            files::remove_deleted(&app.config.data_dir, &deleted);
+            if deleted.count > 0 {
+                tracing::info!(count = deleted.count, "deleted reels for an unsent message");
+            }
+            if deleted.rewritten > 0 {
+                app.work.notify_one();
+            }
+            Ok(Vec::new())
+        }
+        _ if seen::contains(&app.db, &unsent)? => Ok(Vec::new()),
+        _ if seen::contains(&app.db, &print)? => Ok(Vec::new()),
+        InboundEvent::Media {
+            index,
+            url,
+            title,
+            reel_video_id,
+            note,
+            ..
+        } => {
+            let (note_links, note) = links::split_links(note.as_deref().unwrap_or_default());
+            let url = url
+                .as_deref()
+                .and_then(links::normalize)
+                .map(|u| links::instagram_link(&u).unwrap_or(u))
+                .or_else(|| note_links.into_iter().next());
+            let reel = NewReel {
+                sender_id: sender.clone(),
+                message_id,
+                attachment_index: index,
+                reel_video_id: reel_video_id.filter(|v| !v.is_empty() && v.len() <= 128),
+                source_url: url,
+                caption: truncate(
+                    title.as_deref().unwrap_or_default().trim(),
+                    MAX_CAPTION_BYTES,
+                )
+                .to_string(),
+                note: truncate(&note, MAX_NOTE_BYTES).to_string(),
+            };
+            let reply =
+                if reel.source_url.is_none() && reel.caption.is_empty() && reel.note.is_empty() {
+                    Some(replies::NOTHING_TO_SAVE.to_string())
+                } else {
+                    save_media(app, &reel)?
+                };
+            // Recorded only now: if storing failed, the retry must try again.
+            seen::insert(&app.db, &print)?;
+            Ok(reply.map(|r| text_to(&sender, r)).into_iter().collect())
+        }
+        InboundEvent::Text { text, .. } => {
+            let (found, note) = links::split_links(&text);
+            if !found.is_empty() {
+                let reply = save_links(app, &sender, &message_id, found, &note)?;
+                seen::insert(&app.db, &print)?;
+                return Ok(reply.map(|r| text_to(&sender, r)).into_iter().collect());
+            }
+            // Commands are recorded first, so a crash can lose one (the user
+            // asks again) but never run a delete twice.
+            seen::insert(&app.db, &print)?;
+            answers::run(app, &sender, commands::parse(&text)).inspect_err(|_| {
+                if let Err(e) = seen::remove(&app.db, &print) {
+                    tracing::warn!(error = %app.redact(e), "could not release a failed command");
+                }
+            })
+        }
+        InboundEvent::Unsupported { .. } => {
+            seen::insert(&app.db, &print)?;
+            Ok(vec![text_to(&sender, replies::UNSUPPORTED)])
+        }
+    }
+}
+
+/// A reel that is new gets no reply here: the worker says what became of it.
+fn save_media(app: &App, reel: &NewReel) -> anyhow::Result<Option<String>> {
+    match app.db.insert_reel(reel)? {
+        InsertOutcome::Inserted(_) => {
+            app.work.notify_one();
+            Ok(None)
+        }
+        seen => already_saved(app, seen, reel.source_url.as_deref(), !reel.note.is_empty()),
+    }
+}
+
+fn already_saved(
+    app: &App,
+    outcome: InsertOutcome,
+    url: Option<&str>,
+    with_note: bool,
+) -> anyhow::Result<Option<String>> {
+    let id = outcome.id();
+    let reel = app.db.get_reel(id)?;
+    let updated = matches!(outcome, InsertOutcome::Updated(_));
+    let failed = reel
+        .as_ref()
+        .is_some_and(|r| r.status == ReelStatus::Failed);
+    // Sharing a reel that failed again brings a link that still works, and new
+    // words give it something to be filed by.
+    if failed && (url.is_some() || updated) {
+        // The stored file may be why it failed, so a fresh download replaces it.
+        let drop_media = url.is_some_and(|u| links::lasting(u).is_none());
+        if app.db.revive_failed(id, url, drop_media)? {
+            if drop_media {
+                files::remove_reel_files(&app.config.data_dir, id);
+            }
+            app.work.notify_one();
+            return Ok(None);
+        }
+    }
+    Ok(Some(match outcome {
+        InsertOutcome::Updated(_) => {
+            app.work.notify_one();
+            if with_note {
+                format!("Added your note to #{id}.")
+            } else {
+                format!("Already saved as #{id}.")
+            }
+        }
+        InsertOutcome::NoteFull(_) => {
+            format!("Already saved as #{id}. Its note is full, so I couldn't add that.")
+        }
+        _ => format!("Already saved as #{id}."),
+    }))
+}
+
+fn save_links(
+    app: &App,
+    sender: &str,
+    message_id: &str,
+    found: Vec<String>,
+    note: &str,
+) -> anyhow::Result<Option<String>> {
+    let mut lines = Vec::new();
+    for (index, link) in (0u32..).zip(found.into_iter().take(MAX_LINKS_PER_MESSAGE)) {
+        let outcome = app.db.insert_reel(&NewReel {
+            sender_id: sender.to_string(),
+            message_id: message_id.to_string(),
+            attachment_index: index,
+            source_url: Some(link.clone()),
+            note: truncate(note, MAX_NOTE_BYTES).to_string(),
+            ..NewReel::default()
+        })?;
+        match outcome {
+            InsertOutcome::Inserted(_) => app.work.notify_one(),
+            seen => lines.extend(already_saved(app, seen, Some(&link), !note.is_empty())?),
+        }
+    }
+    Ok((!lines.is_empty()).then(|| lines.join("\n")))
+}

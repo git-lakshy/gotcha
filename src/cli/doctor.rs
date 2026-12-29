@@ -4,14 +4,14 @@ use std::sync::Arc;
 
 use anyhow::bail;
 
-use reel_bot::{
-    app::text,
+use reel_watcher::{
+    chat::text,
     config::{Config, LlmProvider},
     instagram::{Meta, public},
-    media,
+    saving::media,
 };
 
-use super::setup::{build_geocoder, build_services, open_store};
+use super::setup::{build_services, open_store};
 
 /// Says what is missing without ever printing a secret.
 pub(super) async fn doctor() -> anyhow::Result<()> {
@@ -50,8 +50,7 @@ pub(super) async fn doctor() -> anyhow::Result<()> {
         .map(|i| Meta::new(&i.api_base, i.access_token.clone()).map(Arc::new));
     let built = instagram
         .transpose()
-        .and_then(|client| build_services(&config, client))
-        .and_then(|_| build_geocoder(&config));
+        .and_then(|client| build_services(&config, client));
     if let Err(e) = built {
         broken |= !report(false, "settings", text::redact_queries(&format!("{e:#}")));
     }
@@ -86,12 +85,11 @@ pub(super) async fn doctor() -> anyhow::Result<()> {
     match &config.instagram {
         _ if config.zernio.is_some() => {
             let account = config.zernio.as_ref().and_then(|z| z.account_id.as_deref());
+            let account = account.unwrap_or("found at the start");
             report(
-                account.is_some(),
+                true,
                 "instagram",
-                account.map_or("ZERNIO_ACCOUNT_ID not set (run whoami)".into(), |id| {
-                    format!("by way of Zernio, account {id}")
-                }),
+                format!("by way of Zernio, account {account}"),
             );
         }
         Some(i) => {
@@ -116,44 +114,24 @@ pub(super) async fn doctor() -> anyhow::Result<()> {
             );
         }
     }
+    let listed = config.allowed_senders.len();
     report(
-        config.open_signup || !config.allowed_senders.is_empty(),
+        listed > 0 || config.max_people > 0,
         "people",
-        if config.open_signup {
-            format!(
-                "open to the first {}, {} reels a day each",
-                config.max_people, config.daily_limit
-            )
-        } else {
-            format!("{} in ALLOWED_SENDER_IDS", config.allowed_senders.len())
-        },
+        format!(
+            "{listed} in ALLOWED_SENDER_IDS, and the first {} to write",
+            config.max_people
+        ),
     );
+    // Not needed, so nothing is missing without one.
     report(
-        config.waitlist_url.is_some(),
-        "waitlist",
-        config
-            .waitlist_url
-            .as_deref()
-            .unwrap_or("WAITLIST_URL not set; people who are not in get no reply"),
-    );
-    report(
-        config.public_base_url.is_some(),
+        true,
         "public URL",
         config
             .public_base_url
             .as_deref()
-            .unwrap_or("PUBLIC_BASE_URL not set; videos cannot be sent back"),
+            .unwrap_or("none, so videos without a link cannot be sent back"),
     );
-    report(
-        config.api_token.is_some(),
-        "API",
-        if config.api_token.is_some() {
-            "enabled"
-        } else {
-            "API_TOKEN not set; /api is off"
-        },
-    );
-    report(true, "geocoder", if config.geocoder { "on" } else { "off" });
 
     if broken {
         bail!("something needs fixing before the server can work");

@@ -37,27 +37,27 @@ jobs:
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v5
-      - run: docker build -t gotcha .
-      - run: docker image ls gotcha
+      - run: docker build -t reel-watcher .
+      - run: docker image ls reel-watcher
       # Locked down as in compose.yaml.
-      - run: docker run --rm --read-only --tmpfs /tmp --cap-drop ALL gotcha reel-bot doctor
+      - run: docker run --rm --read-only --tmpfs /tmp --cap-drop ALL reel-watcher reel-watcher doctor
       - run: sudo apt-get update && sudo apt-get install -y ffmpeg
       # The backup and restore of docs/server.md.
       - run: |
           cp .env.example .env
-          docker compose run --rm -T bot reel-bot people
+          docker compose run --rm -T bot reel-watcher people
           docker compose run --rm -T bot tar -C /data -czf - . > backup.tar.gz
           docker compose down --volumes
           docker compose run --rm -T bot tar -C /data -xzf - < backup.tar.gz
-          docker compose run --rm -T bot test -s reel-bot.db
+          docker compose run --rm -T bot test -s reel-watcher.db
           docker compose --profile tunnel config --quiet
       # Its ffmpeg is cut down, so every kind of file has to pass through it.
       - run: scripts/check-image.sh
-      - run: docker save gotcha | gzip > gotcha-${{ matrix.arch }}.tar.gz
+      - run: docker save reel-watcher | gzip > reel-watcher-${{ matrix.arch }}.tar.gz
       - uses: actions/upload-artifact@v4
         if: github.ref == 'refs/heads/main'
         with:
-          name: gotcha-${{ matrix.arch }}
-          path: gotcha-${{ matrix.arch }}.tar.gz
+          name: reel-watcher-${{ matrix.arch }}
+          path: reel-watcher-${{ matrix.arch }}.tar.gz
           compression-level: 0
           retention-days: 3

@@ -3,12 +3,10 @@ use std::collections::HashSet;
 use super::{
     places::MAX_PLACES,
     reels::{MAX_TAGS, MAX_TEXT, MAX_TRANSCRIPT},
+    search::SearchQuery,
     *,
 };
-use crate::{
-    search::SearchQuery,
-    types::{Category, ExtractedPlace, Extraction, NewReel, Reel, ReelStatus},
-};
+use crate::types::{Category, ExtractedPlace, Extraction, NewReel, Reel, ReelStatus};
 
 fn db() -> Db {
     Db::open_in_memory().unwrap()
@@ -195,7 +193,6 @@ fn recent_by_category_order_offset_and_clamp() {
         200
     );
     assert!(db.by_category(Category::Food, 10).unwrap().is_empty());
-    assert_eq!(db.places_to_geocode(u32::MAX).unwrap().len(), 0);
     assert_eq!(
         db.search(
             &SearchQuery {
@@ -273,74 +270,20 @@ fn oversized_extraction_is_bounded() {
 }
 
 #[test]
-fn reprocessing_keeps_place_ids_and_coordinates() {
+fn reprocessing_keeps_place_ids() {
     let db = db();
     let id = add(&db, "m1");
     let mut e = extraction(Category::Travel, "trip");
-    e.places = vec![
-        place("Fort", Some("Jaipur")),
-        place("Nowhere", None),
-        place("Lake", Some("Udaipur")),
-    ];
+    e.places = vec![place("Fort", Some("Jaipur")), place("Lake", None)];
     db.save_extraction(id, "", &e).unwrap();
-    let pending = db.places_to_geocode(10).unwrap();
-    assert_eq!(pending.len(), 3);
-    db.set_place_location(pending[0].place_id, Some((26.9, 75.8)))
-        .unwrap();
-    db.set_place_location(pending[1].place_id, None).unwrap();
+    let before = db.get_reel(id).unwrap().unwrap().places;
 
-    e.places = vec![
-        place("NOWHERE", None),
-        place("fort", Some("jaipur")),
-        place("Fort", Some("Agra")),
-    ];
+    e.places = vec![place("Fort", Some("Agra")), place("fort", Some("jaipur"))];
     db.save_extraction(id, "", &e).unwrap();
-    let places = db.get_reel(id).unwrap().unwrap().places;
-    assert_eq!(places.len(), 3);
-    assert_eq!(places[0].id, pending[1].place_id);
-    assert_eq!(places[1].id, pending[0].place_id);
-    assert_eq!((places[1].lat, places[1].lon), (Some(26.9), Some(75.8)));
-    assert_eq!(places[2].lat, None);
-    // Only the new (name, city) pair still needs a lookup.
-    let again = db.places_to_geocode(10).unwrap();
-    assert_eq!(again.len(), 1);
-    assert_eq!(again[0].city.as_deref(), Some("Agra"));
-    assert!(
-        again[0].place_id > pending[2].place_id,
-        "ids are never reused"
-    );
-    // A late answer for a place that was dropped goes nowhere.
-    db.set_place_location(pending[2].place_id, Some((1.0, 1.0)))
-        .unwrap();
-    assert_eq!(db.map_places(None).unwrap().len(), 1);
-}
-
-#[test]
-fn map_places_filters_and_rejects_bad_coordinates() {
-    let db = db();
-    let id = add(&db, "m1");
-    let mut e = extraction(Category::Food, "momos");
-    e.places = vec![
-        place("A", Some("Delhi")),
-        place("B", None),
-        place("C", None),
-    ];
-    db.save_extraction(id, "", &e).unwrap();
-    let pending = db.places_to_geocode(10).unwrap();
-    db.set_place_location(pending[0].place_id, Some((28.6, 77.2)))
-        .unwrap();
-    db.set_place_location(pending[1].place_id, Some((f64::NAN, 1.0)))
-        .unwrap();
-    db.set_place_location(pending[2].place_id, Some((91.0, f64::INFINITY)))
-        .unwrap();
-    assert!(db.places_to_geocode(10).unwrap().is_empty());
-    let map = db.map_places(None).unwrap();
-    assert_eq!(map.len(), 1);
-    assert_eq!((map[0].reel_id, map[0].name.as_str()), (id, "A"));
-    assert_eq!((map[0].lat, map[0].lon), (28.6, 77.2));
-    assert_eq!(map[0].summary, "momos");
-    assert_eq!(db.map_places(Some(Category::Food)).unwrap().len(), 1);
-    assert!(db.map_places(Some(Category::Travel)).unwrap().is_empty());
+    let after = db.get_reel(id).unwrap().unwrap().places;
+    assert_eq!(after.len(), 2);
+    assert_eq!(after[1].id, before[0].id);
+    assert!(after[0].id > before[1].id, "ids are never reused");
 }
 
 #[test]
@@ -535,7 +478,6 @@ fn a_reel_deleted_during_processing_stays_deleted() {
     db.save_extraction(id, "", &e).unwrap();
     db.requeue(id).unwrap();
     let job = db.claim_job(0, 100, &HashSet::new()).unwrap().unwrap();
-    let place_id = db.places_to_geocode(1).unwrap()[0].place_id;
 
     assert_eq!(db.delete_reel(id).unwrap().count, 1);
 
@@ -543,7 +485,6 @@ fn a_reel_deleted_during_processing_stays_deleted() {
     assert!(!db.save_extraction(id, "t", &e).unwrap());
     assert!(!db.set_category(id, Category::Tech).unwrap());
     assert!(!db.requeue(id).unwrap());
-    db.set_place_location(place_id, Some((1.0, 2.0))).unwrap();
     db.fail_job(job.id, "e", Some(0)).unwrap();
     db.complete_job(job.id).unwrap();
     for table in ["reels", "jobs", "places", "reels_fts"] {
@@ -595,18 +536,12 @@ fn unsending_deletes_every_reel_of_that_message() {
 }
 
 #[test]
-fn single_values_and_geocoder_answers_are_kept() {
+fn single_values_are_kept() {
     let db = db();
     assert_eq!(db.kv_get("k").unwrap(), None);
     db.kv_set("k", "1").unwrap();
     db.kv_set("k", "2").unwrap();
     assert_eq!(db.kv_get("k").unwrap().as_deref(), Some("2"));
-
-    assert_eq!(db.geocode_cache_get("q").unwrap(), None);
-    db.geocode_cache_put("q", None).unwrap();
-    assert_eq!(db.geocode_cache_get("q").unwrap(), Some(None));
-    db.geocode_cache_put("q", Some((1.5, -2.5))).unwrap();
-    assert_eq!(db.geocode_cache_get("q").unwrap(), Some(Some((1.5, -2.5))));
 }
 
 #[test]
@@ -656,7 +591,7 @@ fn file_database_persists_and_is_private() {
         assert_eq!(pragma("foreign_keys"), 1);
         assert_eq!(pragma("secure_delete"), 1);
         assert_eq!(pragma("busy_timeout"), 5000);
-        assert_eq!(pragma("user_version"), 7);
+        assert_eq!(pragma("user_version"), 1);
         id
     };
     let db = Db::open(&path).unwrap();
@@ -797,30 +732,6 @@ fn a_reel_added_with_its_job_held_is_not_claimable() {
     assert!(db.claim_job(100, 60, &HashSet::new()).unwrap().is_none());
     let (again, job) = db.insert_reel_held(&new_reel("m1"), 100, 60).unwrap();
     assert!(matches!(again, InsertOutcome::Duplicate(_)) && job.is_none());
-}
-
-#[test]
-fn a_version_one_database_is_upgraded_in_place() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("v1.db");
-    {
-        let conn = rusqlite::Connection::open(&path).unwrap();
-        conn.execute_batch(super::schema::V1).unwrap();
-        conn.execute_batch(
-            "INSERT INTO reels (sender_id, message_id, attachment_index, note, created_at)
-             VALUES ('owner', 'old-mid', 0, 'old words', 1);
-             INSERT INTO jobs (reel_id) VALUES (1);
-             PRAGMA user_version = 1;",
-        )
-        .unwrap();
-    }
-    let db = Db::open(&path).unwrap();
-    let job = db.claim_job(0, 60, &HashSet::new()).unwrap().unwrap();
-    assert!(
-        db.complete_job(job.id).unwrap().notify,
-        "it was still unannounced"
-    );
-    assert_eq!(db.delete_by_message("owner", "old-mid").unwrap().count, 1);
 }
 
 #[test]

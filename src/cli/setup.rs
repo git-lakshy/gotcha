@@ -2,24 +2,24 @@
 
 use std::sync::Arc;
 
-use anyhow::Context;
+use anyhow::{Context, bail};
 
-use reel_bot::{
-    app::{App, Services, background, files},
+use reel_watcher::{
+    app::{App, Services},
     config::{Config, LlmProvider},
     db::Db,
-    download::Downloader,
-    geocode::{Geocoder, Nominatim},
     instagram::{
         Messenger, Meta,
         public::{LinkOpener, PublicPages},
+        token,
         zernio::Zernio,
     },
     models::{build_extractor, routes::build_routes},
+    saving::{download::Downloader, files},
     types::now,
 };
 
-const DB_FILE: &str = "reel-bot.db";
+const DB_FILE: &str = "reel-watcher.db";
 
 pub(super) fn open_store(config: &Config) -> anyhow::Result<Db> {
     files::prepare_data_dir(&config.data_dir).with_context(|| {
@@ -39,11 +39,42 @@ pub(super) fn zernio_client(config: &Config) -> anyhow::Result<Option<Arc<Zernio
         .transpose()
 }
 
+/// Fills in which Instagram account the bot speaks for, if that is not set.
+pub(super) async fn find_account(config: &mut Config) -> anyhow::Result<()> {
+    if config
+        .zernio
+        .as_ref()
+        .is_none_or(|z| z.account_id.is_some())
+    {
+        return Ok(());
+    }
+    let zernio = zernio_client(config)?.context("Zernio is not configured")?;
+    let accounts = zernio.accounts().await?;
+    let [(id, name)] = accounts.as_slice() else {
+        if accounts.is_empty() {
+            bail!("no Instagram account is connected at Zernio yet");
+        }
+        let lines: Vec<String> = accounts
+            .iter()
+            .map(|(id, name)| format!("ZERNIO_ACCOUNT_ID={id} (@{name})"))
+            .collect();
+        bail!(
+            "several Instagram accounts are connected at Zernio; put the bot's into .env: {}",
+            lines.join(", ")
+        );
+    };
+    tracing::info!("speaking for @{name}");
+    if let Some(zernio) = &mut config.zernio {
+        zernio.account_id = Some(id.clone());
+    }
+    Ok(())
+}
+
 pub(super) fn instagram_client(config: &Config, db: &Db) -> anyhow::Result<Option<Arc<Meta>>> {
     let Some(instagram) = &config.instagram else {
         return Ok(None);
     };
-    let token = background::startup_token(db, &instagram.access_token, now())?;
+    let token = token::startup_token(db, &instagram.access_token, now())?;
     Ok(Some(Arc::new(Meta::new(&instagram.api_base, token)?)))
 }
 
@@ -70,13 +101,6 @@ pub(super) fn build_services(
         routes: build_routes(config)?,
         fallback: build_extractor(&LlmProvider::Heuristic, config)?,
     })
-}
-
-pub(super) fn build_geocoder(config: &Config) -> anyhow::Result<Option<Arc<dyn Geocoder>>> {
-    if !config.geocoder {
-        return Ok(None);
-    }
-    Ok(Some(Arc::new(Nominatim::new(&config.geocoder_base_url)?)))
 }
 
 pub(super) fn build_app(

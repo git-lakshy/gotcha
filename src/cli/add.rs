@@ -5,10 +5,13 @@ use std::{io::Read, path::Path, sync::Arc};
 use anyhow::{Context, bail};
 use sha2::{Digest, Sha256};
 
-use reel_bot::{
-    app::{App, files, links, replies, worker},
+use reel_watcher::{
+    app::App,
+    chat::replies,
     config::Config,
     db::{InsertOutcome, Job, Taken},
+    instagram::links,
+    saving::{files, worker},
     types::{NewReel, ReelStatus, now, truncate},
 };
 

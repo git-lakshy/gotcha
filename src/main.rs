@@ -7,7 +7,7 @@ use clap::Parser;
 use tracing_subscriber::EnvFilter;
 
 use cli::{Cli, Command};
-use reel_bot::app::text;
+use reel_watcher::chat::text;
 
 fn main() -> ExitCode {
     hide_from_helpers();

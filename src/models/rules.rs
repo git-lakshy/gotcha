@@ -51,7 +51,8 @@ const CATEGORIES: &[(Category, &str)] = &[
         Category::Tech,
         "tech,technology,gadget,gadgets,iphone,android,smartphone,laptop,software,hardware,app,\
          apps,coding,programming,developer,ai,chatgpt,python,javascript,rust,linux,computer,\
-         keyboard,headphones,earbuds,camera,robot",
+         keyboard,headphones,earbuds,camera,robot,electronics,circuit,arduino,raspberry pi,\
+         soldering,transistor,diode",
     ),
     (
         Category::Learning,

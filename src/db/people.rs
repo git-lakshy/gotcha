@@ -1,11 +1,9 @@
-//! Who uses the bot, and how much they saved today.
+//! Who uses the bot.
 
-use rusqlite::{OptionalExtension, params};
+use rusqlite::params;
 
 use super::{
-    Db,
-    kv::put_pairs,
-    query_ids,
+    Db, query_ids,
     reels::{Deleted, delete_reels},
 };
 
@@ -41,6 +39,16 @@ impl Db {
         })
     }
 
+    /// Whether this person was let in without being listed.
+    pub fn has_joined(&self, sender_id: &str) -> anyhow::Result<bool> {
+        let joined = self.lock().query_row(
+            "SELECT EXISTS (SELECT 1 FROM people WHERE sender_id = ?1)",
+            [sender_id],
+            |r| r.get(0),
+        )?;
+        Ok(joined)
+    }
+
     /// Everyone who joined: sender id, when, and how many reels they keep.
     pub fn people(&self) -> anyhow::Result<Vec<(String, i64, u32)>> {
         let conn = self.lock();
@@ -53,40 +61,16 @@ impl Db {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
-    /// Counts one more reel from this person on this day. False if that is over
-    /// the limit. Kept apart from the reels, so deleting them does not reset it.
-    pub fn charge(&self, sender_id: &str, day: i64, limit: u32) -> anyhow::Result<bool> {
-        let key = quota_key(sender_id);
-        self.write(|tx| {
-            let stored: Option<String> = tx
-                .query_row("SELECT value FROM kv WHERE key = ?1", [&key], |r| r.get(0))
-                .optional()?;
-            let used = stored
-                .as_deref()
-                .and_then(|v| v.split_once(':'))
-                .filter(|(d, _)| *d == day.to_string())
-                .and_then(|(_, n)| n.parse::<u32>().ok())
-                .unwrap_or(0);
-            if used >= limit {
-                return Ok(false);
-            }
-            put_pairs(tx, &[(&key, &format!("{day}:{}", used + 1))])?;
-            Ok(true)
-        })
-    }
-
     /// Deletes everything kept about one person. The caller removes the files.
     pub fn forget(&self, sender_id: &str) -> anyhow::Result<Deleted> {
         let deleted = self.write(|tx| {
             let ids = query_ids(tx, "SELECT id FROM reels WHERE sender_id = ?1", [sender_id])?;
             let deleted = delete_reels(tx, &ids)?;
-            for key in [quota_key(sender_id), list_key(sender_id)] {
-                tx.execute("DELETE FROM kv WHERE key = ?1", [key])?;
-            }
+            tx.execute("DELETE FROM kv WHERE key = ?1", [list_key(sender_id)])?;
             tx.execute("DELETE FROM people WHERE sender_id = ?1", [sender_id])?;
             Ok(deleted)
         })?;
-        // Also without a reel: their list and count are gone from the file.
+        // Also without a reel: their list is gone from the file.
         self.flush_deleted(1);
         Ok(deleted)
     }
@@ -95,8 +79,4 @@ impl Db {
 /// Where the ids of the list a person was sent last are kept.
 pub fn list_key(sender_id: &str) -> String {
     format!("list:{sender_id}")
-}
-
-fn quota_key(sender_id: &str) -> String {
-    format!("quota:{sender_id}")
 }

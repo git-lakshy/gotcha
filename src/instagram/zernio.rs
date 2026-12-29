@@ -36,7 +36,7 @@ const RETRIES: [Duration; 3] = [
 const MAX_PAGES: usize = 10;
 /// How far the clocks may differ, and how long a copied delivery stays good.
 const MAX_AGE_SECS: i64 = 300;
-const WEBHOOK_NAME: &str = "gotcha";
+const WEBHOOK_NAME: &str = "reel-watcher";
 const EVENTS: [&str; 2] = ["message.received", "message.deleted"];
 
 pub struct Zernio {
@@ -49,7 +49,7 @@ pub struct Zernio {
 /// Signs deliveries. Made from the API key, so that there is one secret to keep.
 fn webhook_secret(key: &Secret) -> String {
     let mut hash = Sha256::new();
-    hash.update(b"gotcha/zernio-webhook/v1\0");
+    hash.update(b"reel-watcher/zernio-webhook/v1\0");
     hash.update(key.expose());
     hex::encode(hash.finalize())
 }
@@ -196,9 +196,7 @@ pub struct Conversation {
     pub id: String,
     /// Changes with every message in it.
     pub updated_at: String,
-    /// The person in it, and whether they are known to follow the account.
     pub person: String,
-    pub follows: bool,
 }
 
 pub struct Listed {
@@ -382,7 +380,6 @@ impl Zernio {
                 id: text(c, "/id").to_string(),
                 updated_at: text(c, "/updatedAt").to_string(),
                 person: text(c, "/participantId").to_string(),
-                follows: c.pointer("/instagramProfile/isFollower") == Some(&json!(true)),
             })
             .filter(|c| is_plain(&c.id) && !c.updated_at.is_empty())
             .collect()
@@ -709,7 +706,7 @@ mod tests {
         Mock::given(method("GET"))
             .and(path("/webhooks"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({"data": [
-                {"id": "w1", "name": "gotcha"}, {"id": "w2", "name": "something else"}]})))
+                {"id": "w1", "name": "reel-watcher"}, {"id": "w2", "name": "something else"}]})))
             .mount(&server)
             .await;
         Mock::given(method("DELETE"))

@@ -2,7 +2,7 @@
 # Files sample videos and pictures with the container image and checks that each was
 # looked at. Needs docker and a full ffmpeg.
 set -euo pipefail
-image=${1:-gotcha}
+image=${1:-reel-watcher}
 dir=$(mktemp -d)
 trap 'rm -rf "$dir"' EXIT
 chmod 755 "$dir"
@@ -19,8 +19,8 @@ for kind in jpg png webp; do make -frames:v 1 "$dir/picture.$kind"; done
 run() { docker run --rm --network none --read-only --tmpfs /tmp --tmpfs /data:uid=10001,mode=700 --cap-drop ALL "$@"; }
 for file in "$dir"/*; do
   name=$(basename "$file")
-  run -v "$file:/in/$name:ro" -e LLM_PROVIDER=heuristic -e GEOCODER=false "$image" \
-    sh -c "reel-bot add '/in/$name' --caption 'momos in delhi' 2>&1 && test -s /data/thumbs/1.jpg" > "$dir.log" \
+  run -v "$file:/in/$name:ro" -e LLM_PROVIDER=heuristic "$image" \
+    sh -c "reel-watcher add '/in/$name' --caption 'momos in delhi' 2>&1 && test -s /data/thumbs/1.jpg" > "$dir.log" \
     && ! grep -q WARN "$dir.log" || { echo "$name failed"; cat "$dir.log"; exit 1; }
   echo "$name ok"
 done

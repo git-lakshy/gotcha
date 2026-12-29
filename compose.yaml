@@ -2,11 +2,11 @@
 # Settings and secrets come from .env (copy .env.example). DATA_DIR and BIND_ADDR
 # are fixed here. No port is opened: with TUNNEL_TOKEN set, a Cloudflare Tunnel gives
 # it a public address: docker compose --profile tunnel up -d
-name: gotcha
+name: reel-watcher
 services:
   bot:
     build: .
-    image: gotcha
+    image: reel-watcher
     restart: unless-stopped
     env_file: .env
     environment:

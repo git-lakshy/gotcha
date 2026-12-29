@@ -9,7 +9,7 @@ use std::{ffi::OsString, time::Duration};
 use anyhow::anyhow;
 use async_trait::async_trait;
 
-use crate::{error::StageError, media};
+use crate::{error::StageError, saving::media};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Opened {
@@ -50,7 +50,7 @@ impl PublicPages {
             http: reqwest::Client::builder()
                 .redirect(reqwest::redirect::Policy::none())
                 .timeout(COVER_TIMEOUT)
-                .user_agent("gotcha")
+                .user_agent("reel-watcher")
                 .build()?,
             base: base.into(),
         })

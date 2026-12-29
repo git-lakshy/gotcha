@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1
-# Build: docker build -t gotcha .     Run it with compose.yaml.
+# Build: docker build -t reel-watcher .     Run it with compose.yaml.
 
 FROM rust:1-alpine3.25 AS bot
 RUN apk add --no-cache build-base cmake
@@ -9,7 +9,6 @@ COPY Cargo.toml Cargo.lock ./
 RUN mkdir src && echo 'fn main() {}' > src/main.rs && touch src/lib.rs \
     && cargo build --release --locked && rm -rf src
 COPY src src
-COPY web web
 RUN touch src/main.rs src/lib.rs && cargo build --release --locked
 
 # These tools read files made by strangers, so they get only what src/media.rs
@@ -54,16 +53,16 @@ RUN PYTHONPATH=/opt/yt-dlp python3 -S -c "import yt_dlp, yt_dlp.__main__; \
 FROM alpine:3.25
 RUN apk add --no-cache ca-certificates-bundle python3 x264-libs opus libdav1d \
     && rm -rf /usr/lib/python3*/ensurepip /usr/lib/python3*/idlelib /usr/lib/python3*/pydoc_data \
-    && adduser -D -u 10001 gotcha \
-    && install -d -o gotcha -g gotcha -m 700 /data
+    && adduser -D -u 10001 reel-watcher \
+    && install -d -o reel-watcher -g reel-watcher -m 700 /data
 COPY --from=ffmpeg /out/usr/ /usr/
 # Instagram changes often; rebuild with --pull --no-cache when links stop opening.
 COPY --from=ytdlp /opt/yt-dlp /opt/yt-dlp
 COPY --from=ytdlp /usr/local/bin/yt-dlp /usr/local/bin/yt-dlp
-COPY --from=bot /src/target/release/reel-bot /usr/local/bin/reel-bot
-USER gotcha
+COPY --from=bot /src/target/release/reel-watcher /usr/local/bin/reel-watcher
+USER reel-watcher
 WORKDIR /data
 ENV DATA_DIR=/data BIND_ADDR=0.0.0.0:8080
 VOLUME /data
 EXPOSE 8080
-CMD ["reel-bot", "serve"]
+CMD ["reel-watcher", "serve"]
