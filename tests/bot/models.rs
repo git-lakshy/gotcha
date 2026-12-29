@@ -17,7 +17,7 @@ async fn keyword_rules_stand_in_for_a_failing_model() {
     let h = harness_with(|_| {}, |_| Arc::new(Refused));
     h.deliver(OWNER, reel("m1", "1", "street chowmein")).await;
     let said = h.work().await;
-    assert!(said[0].contains("\nFiled in "), "{said:?}");
+    assert!(said[0].contains("\nFind it in "), "{said:?}");
     assert_eq!(
         h.app.db.get_reel(1).unwrap().unwrap().status,
         ReelStatus::Ready
@@ -66,7 +66,7 @@ async fn a_used_up_allowance_puts_reels_off_instead_of_guessing() {
         assert_eq!(h.get(1).status, ReelStatus::Pending);
     }
     let said = h.work().await;
-    assert!(said[0].contains("\nFiled in "), "{said:?}");
+    assert!(said[0].contains("\nFind it in "), "{said:?}");
     assert_eq!(h.get(1).summary, "seen the next day");
     assert_eq!(h.fetcher.urls.lock().unwrap().len(), 1, "downloaded once");
 }
@@ -141,7 +141,7 @@ async fn a_used_up_model_is_left_alone_while_the_other_works() {
     }
     let said = h.work().await;
     assert_eq!(said.len(), 3, "{said:?}");
-    assert!(said.iter().all(|s| s.contains("\nFiled in ")), "{said:?}");
+    assert!(said.iter().all(|s| s.contains("\nFind it in ")), "{said:?}");
     assert_eq!(h.get(3).summary, "seen by b");
     assert_eq!(*asked.lock().unwrap(), ["a", "b", "b", "b"]);
 }
@@ -175,7 +175,7 @@ async fn a_model_that_fails_is_covered_at_once() {
     let (h, _) = two_models(down, || None, None);
     h.deliver(OWNER, reel("m1", "1", "momos")).await;
     let said = h.work().await;
-    assert!(said[0].contains("\nFiled in food"), "{said:?}");
+    assert!(said[0].contains("\nFind it in food"), "{said:?}");
     assert_eq!(h.get(1).summary, "seen by b");
 }
 

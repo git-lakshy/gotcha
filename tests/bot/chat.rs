@@ -188,7 +188,7 @@ async fn a_tech_project_is_found_by_category_and_by_words() {
                    #electronics #projects";
     h.deliver(OWNER, reel("m1", "1", caption)).await;
     let said = h.work().await;
-    assert!(said[0].contains("\nFiled in tech, #1"), "{said:?}");
+    assert!(said[0].contains("\nFind it in tech, #1"), "{said:?}");
     for (id, text) in [
         ("a1", "find tech"),
         ("a2", "find projects"),

@@ -267,7 +267,7 @@ pub fn processed(reel: &Reel, caption_only: bool, first: bool) -> String {
         );
     }
     let mut out = format!(
-        "Saved: {}\nFiled in {}, #{}",
+        "Saved: {}\nFind it in {}, #{}",
         title(reel),
         reel.category.label(),
         reel.id

@@ -182,7 +182,7 @@ async fn whoever_writes_first_is_let_in_and_nobody_else() {
     let said = say(from("777", "a2", None, Some("best momos in delhi"))).await;
     assert!(said.is_empty(), "{said:?}");
     let filed = h.work().await;
-    assert!(filed[0].contains("\nFiled in food"), "{filed:?}");
+    assert!(filed[0].contains("\nFind it in food"), "{filed:?}");
     for (id, words) in [
         ("a3", "Find momos"),
         ("a4", "/find momos"),

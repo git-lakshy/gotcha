@@ -28,7 +28,7 @@ async fn share_search_send_and_unsend() {
     let said = h.work().await;
     assert_eq!(said.len(), 1, "{said:?}");
     assert!(said[0].contains("type find and"), "the first one: {said:?}");
-    assert!(said[0].contains("\nFiled in "), "{said:?}");
+    assert!(said[0].contains("\nFind it in "), "{said:?}");
     let stored = h.app.db.get_reel(1).unwrap().unwrap();
     assert_eq!(stored.status, ReelStatus::Ready);
     assert_eq!(stored.video_path.as_deref(), Some("media/1.mp4"));
@@ -125,7 +125,7 @@ async fn pasted_links_are_saved_but_never_fetched() {
         )
         .await;
     assert!(said.is_empty(), "{said:?}");
-    assert!(h.work().await[0].contains("\nFiled in food"));
+    assert!(h.work().await[0].contains("\nFind it in food"));
     assert!(h.fetcher.urls.lock().unwrap().is_empty());
     let stored = h.app.db.get_reel(1).unwrap().unwrap();
     assert_eq!(
@@ -348,7 +348,7 @@ async fn speech_is_searchable_and_its_loss_is_not_fatal() {
 
     let h = build_harness(|_| {}, |e| e, Arc::new(Hears(None)));
     h.deliver(OWNER, reel("m1", "1", "dessert")).await;
-    assert!(h.work().await[0].contains("\nFiled in "));
+    assert!(h.work().await[0].contains("\nFind it in "));
     assert_eq!(
         h.app.db.get_reel(1).unwrap().unwrap().status,
         ReelStatus::Ready
@@ -459,7 +459,7 @@ async fn the_filed_reply_survives_a_crash_after_saving() {
     h.app.db.release_jobs().unwrap();
     let said = h.work().await;
     assert_eq!(said.len(), 1, "{said:?}");
-    assert!(said[0].contains("\nFiled in "), "{said:?}");
+    assert!(said[0].contains("\nFind it in "), "{said:?}");
     // Once only.
     h.app.db.requeue(1).unwrap();
     assert!(h.work().await.is_empty());
@@ -598,7 +598,7 @@ async fn a_pasted_link_is_opened_and_its_video_watched() {
     let link = "https://www.instagram.com/reel/AbC123/";
     assert!(h.say("m1", link).await.is_empty());
     let said = h.work().await;
-    assert!(said[0].contains("\nFiled in travel"), "{said:?}");
+    assert!(said[0].contains("\nFind it in travel"), "{said:?}");
     assert!(!said[0].contains("from its words only"), "{said:?}");
     assert_eq!(*h.opener.links.lock().unwrap(), [link]);
     let seen = eyes.seen.lock().unwrap().clone();
@@ -710,7 +710,7 @@ async fn every_picture_of_a_pasted_post_is_looked_at() {
     }));
     h.say("m1", "https://www.instagram.com/p/AbC123/").await;
     let said = h.work().await;
-    assert!(said[0].contains("\nFiled in travel"), "{said:?}");
+    assert!(said[0].contains("\nFind it in travel"), "{said:?}");
     assert_eq!(*h.fetcher.urls.lock().unwrap(), [at(1), at(2), at(4)]);
     assert_eq!(eyes.seen.lock().unwrap()[0].0, 3);
     assert!(!h.data("media/1.part").exists());
