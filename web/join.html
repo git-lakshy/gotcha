@@ -4,13 +4,13 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>gotcha: join</title>
-<meta name="description" content="Join, send your reels to @gotcha.on on Instagram, and get them back when you ask.">
+<meta name="description" content="Instead of saving a reel, send it to @gotcha.on on Instagram. Ask months later, and it comes back.">
 <link rel="canonical" href="https://gotcha.moyst.dev/join">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="gotcha">
 <meta property="og:url" content="https://gotcha.moyst.dev/join">
-<meta property="og:title" content="Join gotcha">
-<meta property="og:description" content="Join, send your reels to @gotcha.on on Instagram, and get them back when you ask.">
+<meta property="og:title" content="Instead of saving, send it to us">
+<meta property="og:description" content="Instead of saving a reel, send it to @gotcha.on on Instagram. Ask months later, and it comes back.">
 <meta property="og:image" content="https://gotcha.moyst.dev/assets/card.png?2">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
@@ -30,41 +30,25 @@
 <canvas class="field" aria-hidden="true"></canvas>
 <header class="bar">
   <a class="mark" href="/" aria-label="gotcha, back to the story"><img src="assets/mark.svg" alt="" width="23" height="41">gotcha</a>
-  <nav aria-label="Sections">
-    <a href="/#how">How it works</a>
-    <a href="/#food">Food spots</a>
-    <a href="/#sunrise">Weekends</a>
-  </nav>
 </header>
 <main>
   <section class="scene scene--hero">
     <div class="pin"><div class="copy">
-      <h1>Join gotcha</h1>
-      <p>Send us the reels you would lose. Ask, and they come back.</p>
-      <label class="ask" for="contact">Your Instagram username</label>
+      <h1>Instead of saving, send it to us</h1>
       <form class="signup">
-        <input id="contact" name="contact" type="text" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" enterkeyhint="go" placeholder="@username" maxlength="254" required>
+        <input name="contact" type="text" aria-label="Your Instagram username" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" enterkeyhint="go" placeholder="Instagram username" maxlength="254" required>
         <button class="btn" type="submit">Join</button>
       </form>
-      <p class="meta" role="status">No password, no app.</p>
-      <noscript><p class="meta">Joining needs JavaScript, but you can write to <a href="https://www.instagram.com/gotcha.on/">@gotcha.on</a> without it.</p></noscript>
+      <p class="meta" role="status"></p>
+      <noscript><p class="meta">Write to <a href="https://www.instagram.com/gotcha.on/">@gotcha.on</a> on Instagram.</p></noscript>
     </div></div>
   </section>
-  <ol class="steps">
-    <li>You save a reel.</li>
-    <li>A thousand more bury it.</li>
-    <li>You ask. It comes back.</li>
-  </ol>
 </main>
 <dialog class="next" aria-labelledby="next">
-  <h2 id="next">Now send us reels</h2>
-  <ol>
-    <li>Open the chat with <a href="https://www.instagram.com/gotcha.on/" rel="noopener">@gotcha.on</a> on Instagram.</li>
-    <li>Share reels there, as you would to a friend. We save them quietly and only write if one fails.</li>
-    <li>To get one back, type find and what you remember, like “find momos”.</li>
-  </ol>
+  <h2 id="next">Now send us a reel</h2>
+  <p>Share any reel to <a href="https://www.instagram.com/gotcha.on/" rel="noopener">@gotcha.on</a>.</p>
   <a class="btn" href="https://ig.me/m/gotcha.on" rel="noopener" autofocus>Open the chat</a>
-  <button type="button" class="btn btn--quiet">Close</button>
+  <button type="button">Not now</button>
 </dialog>
 <button type="button" class="btn btn--quiet hold">Pause</button>
 </body>

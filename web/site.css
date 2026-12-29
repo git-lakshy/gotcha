@@ -97,41 +97,35 @@ h2 { font-size: var(--text-section); }
 }
 @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } .tags { transition: none; } }
 
-/* The page for joining: one field, then what to do next. The story is told under the picture. */
+/* The page for joining: a line, a field, and then where to send it. */
 .join .copy { gap: var(--space-xl); grid-template-columns: minmax(0, 1fr); }
-.join .copy > p:first-of-type { color: var(--color-ink-2); font-weight: 400; font-size: var(--text-title); line-height: 1.4; max-width: 26ch; }
-.join .copy p.meta { max-width: none; font-size: var(--text-sm); margin-top: calc(var(--space-md) * -1); padding-inline: var(--space-lg); }
-.ask { font-weight: 600; margin-bottom: calc(-1 * var(--space-md)); }
+/* As large as leaves "Instead of saving," on one line. */
+.join h1 { font-size: clamp(2.6rem, 5.2vw, 4.4rem); text-wrap: wrap; }
+.join .copy p.meta { max-width: none; margin-top: calc(var(--space-md) * -1); padding-inline: var(--space-lg); }
+.join .copy p.meta:empty { display: none; }
 .signup { display: flex; align-items: center; gap: var(--space-xs); max-width: 32rem; padding: 6px; border: 2px solid var(--color-muted); border-radius: var(--radius-pill); background: var(--color-paper); }
 .signup:focus-within { border-color: var(--color-accent); }
 .signup input { flex: 1; min-width: 0; min-height: 48px; padding-inline: var(--space-md); border: 0; border-radius: var(--radius-pill); background: transparent; }
 .signup .btn { min-height: 48px; }
 .signup input:focus-visible { outline: 0; }
-.steps { list-style: none; margin: 0; padding: 0 var(--gutter); }
-.steps.under { position: absolute; top: 0; left: 0; padding: 0; text-align: center; z-index: var(--z-raised); }
-.steps.under li:not([aria-current]) { display: none; }
-.steps li { font-family: var(--font-display); font-weight: 800; font-size: var(--text-lg); color: var(--color-accent); }
-.next { width: min(27rem, 100% - 2 * var(--gutter)); max-height: calc(100dvh - 2 * var(--space-md)); padding: var(--space-xl) var(--space-lg) var(--space-lg); border: 0; border-radius: var(--radius-card); background: var(--color-paper); color: var(--color-ink); }
+.next { width: min(24rem, 100% - 2 * var(--gutter)); max-height: calc(100dvh - 2 * var(--space-md)); padding: var(--space-xl) var(--space-lg) var(--space-md); border: 0; border-radius: var(--radius-card); background: var(--color-paper); color: var(--color-ink); text-align: center; }
 .next::backdrop { background: color-mix(in oklab, var(--color-ink) 72%, transparent); }
-.next[open] { display: grid; gap: var(--space-sm); }
+.next[open] { display: grid; gap: var(--space-md); }
 .next h2 { font-size: 2.25rem; }
-.next ol { list-style: none; counter-reset: step; margin: var(--space-xs) 0 var(--space-md); padding: 0; display: grid; gap: var(--space-md); }
-.next li { counter-increment: step; position: relative; padding-left: 1.75rem; }
-.next li::before { content: counter(step); position: absolute; left: 0; top: 0; font-family: var(--font-display); font-weight: 800; font-size: var(--text-lg); line-height: 1.35; color: var(--color-accent); }
-.next li a { color: var(--color-accent); font-weight: 600; }
+.next p { font-size: var(--text-lg); }
+.next p a { color: var(--color-accent); font-weight: 600; }
+.next button { min-height: 44px; border: 0; background: none; color: var(--color-muted); cursor: pointer; }
 @media (max-width: 56rem) {
   .join canvas.field { position: absolute; bottom: auto; }
   .join .hold { top: var(--space-xs); z-index: calc(var(--z-sticky-nav) + 1); }
   .join .scene { min-height: 0; }
-  .join .pin { position: static; display: block; min-height: 0; padding-block: var(--space-md) 0; }
-  .join .copy { gap: var(--space-md); padding-block: 0; }
-  .join .copy > p:first-of-type { font-size: var(--text-md); max-width: 34ch; }
-  .join .copy p.meta { margin-top: calc(-1 * var(--space-2xs)); }
-  .ask { margin-bottom: calc(-1 * var(--space-xs)); }
+  .join .pin { position: static; display: block; min-height: 0; padding-block: var(--space-lg) 0; }
+  .join h1 { font-size: min(11vw, 4.4rem); }
+  .join .copy { gap: var(--space-lg); padding-block: 0; }
 }
 /* What little a keyboard leaves of a small phone goes to the field. */
 @media (max-width: 56rem) and (max-height: 26rem) {
   .join h1 { font-size: 2rem; }
   .join .copy { gap: var(--space-sm); }
-  .join .copy > p:first-of-type { display: none; }
 }
+@media (max-width: 22rem) { .signup input { padding-inline: var(--space-sm) 0; } .signup .btn { padding-inline: var(--space-md); } }

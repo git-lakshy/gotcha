@@ -18,7 +18,7 @@
       ok = answer.ok; code = answer.status;
     } catch { /* offline: the message below says to try again */ }
     button.disabled = false;
-    status.textContent = ok ? 'You joined. Now send us reels.' : SAID[code] || 'That did not go through. Try again in a minute.';
+    status.textContent = ok ? 'You joined. Now send us a reel.' : SAID[code] || 'That did not go through. Try again in a minute.';
     if (!ok) return;
     form.reset();
     input.blur(); // puts the keyboard away
@@ -29,7 +29,6 @@
 
   const S = GotchaScenes;
   const canvas = document.querySelector('canvas.field'), hold = document.querySelector('.hold');
-  const caption = document.querySelector('.steps'), steps = [...caption.children];
   const still = matchMedia('(prefers-reduced-motion: reduce)');
   const style = getComputedStyle(document.documentElement);
   // Two pictures: the saved reel, then the fetch. Seconds each stays after forming.
@@ -111,11 +110,6 @@
   }
 
   const fetched = () => (step % 2 ? since : END);
-  const said = () => (step % 2 === 0 ? 0 : since < FOUND ? 1 : 2);
-
-  function mark() {
-    steps.forEach((li, i) => (i === said() ? li.setAttribute('aria-current', 'step') : li.removeAttribute('aria-current')));
-  }
 
   function draw() {
     const mix = Math.min(1, since / MORPH);
@@ -129,7 +123,6 @@
     since += dt;
     time = (time + dt) % 3600;
     if (since > MORPH + HOLD[step]) { before = step; step = (step + 1) % HOLD.length; since = 0; }
-    mark();
     draw();
     requestAnimationFrame(tick);
   }
@@ -156,17 +149,13 @@
     const under = document.querySelector('.copy').getBoundingClientRect().bottom + scrollY;
     stage = W < 900
       // On a phone the picture comes after the form, which the keyboard then leaves in view.
-      ? { x: 18, y: under + 20, w: W - 36, h: Math.max(200, H - under - 76) }
+      ? { x: 18, y: under + 20, w: W - 36, h: Math.max(200, H - under - 48) }
       : { x: W > 1440 ? W / 2 + 30 : W * 0.5, y: nav + 26, w: Math.min(W * 0.455, 660), h: H - nav - 112 };
-    // The line under the picture says what the picture is doing.
-    caption.classList.add('under');
-    caption.style.transform = `translate(${stage.x}px, ${stage.y + stage.h + 14}px)`;
-    caption.style.width = `${stage.w}px`;
     const count = 2048 * (small ? 4 : W < 600 ? 6 : 10);
     if (!field || count !== N) { field?.free(); N = count; field = GotchaField.create(canvas, N, HOLD.length); }
     if (!field) { hold.hidden = true; return; }
     // Its own height, not the window's, which the keyboard changes.
-    const tall = Math.max(H, stage.y + stage.h + 56);
+    const tall = Math.max(H, stage.y + stage.h + 28);
     canvas.style.height = `${tall}px`;
     field.colors(['--color-accent', '--color-ink', '--color-pin', '--color-stem', '--color-accent-ink', '--color-muted'].map(rgb));
     field.resize(W, tall, dpr);
@@ -187,6 +176,5 @@
   });
 
   if (paused) { step = before = 1; since = END; } // held still, the reel is already back
-  mark();
   layout();
 })();
