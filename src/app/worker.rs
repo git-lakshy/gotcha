@@ -232,7 +232,9 @@ async fn settle(
             if let Some(caption_only) = filed
                 && reel.status == ReelStatus::Ready
             {
-                let first = app.db.library(&reel.sender_id).stats()?.total == 1;
+                // Others may still be waiting: several can be shared at once.
+                let stats = app.db.library(&reel.sender_id).stats()?;
+                let first = stats.total - stats.pending - stats.failed == 1;
                 notify = Some((
                     reel.sender_id.clone(),
                     replies::processed(&reel, caption_only, first),

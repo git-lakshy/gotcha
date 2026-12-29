@@ -2860,6 +2860,21 @@ async fn only_find_searches_and_talk_is_greeted_once() {
 }
 
 #[tokio::test]
+async fn of_several_first_reels_one_says_how_to_find_them() {
+    let h = harness();
+    for (id, words) in [
+        ("1", "Paneer tikka"),
+        ("2", "Chilli momos"),
+        ("3", "Goa beach"),
+    ] {
+        h.deliver(OWNER, reel(&format!("m{id}"), id, words)).await;
+    }
+    let said = h.work().await;
+    let how = said.iter().filter(|text| text.contains("To get it back"));
+    assert_eq!((said.len(), how.count()), (3, 1), "{said:?}");
+}
+
+#[tokio::test]
 async fn whoever_joined_earlier_is_not_greeted_again() {
     let h = harness_with(|p| set(p, "OPEN_SIGNUP", "true"), |e| e);
     h.app.db.join("777", now() - 3600, 50).unwrap();
