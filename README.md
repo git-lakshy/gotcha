@@ -76,6 +76,7 @@ To let others in, add their ids too, or set `OPEN_SIGNUP=true` with a limit in `
 
 ## More guides
 
+- [How it works](docs/pipeline.md): each step in pictures, what it costs, free limits
 - [On a server](docs/server.md): updates, backups, a public address
 - [With Cloudflare](docs/cloudflare.md): Workers AI, the website and waitlist, a tunnel
 - [Instagram](docs/instagram.md): Zernio or your own Meta app
