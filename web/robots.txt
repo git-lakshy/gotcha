@@ -1,0 +1,5 @@
+User-agent: *
+Allow: /
+Disallow: /waitlist
+
+Sitemap: https://gotcha.moyst.dev/sitemap.xml
