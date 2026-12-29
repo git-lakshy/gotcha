@@ -63,6 +63,15 @@ pub struct WorkersAi {
     pub model: String,
 }
 
+/// Whoever is on it is let in when they write.
+#[derive(Debug, Clone)]
+pub struct WaitlistConfig {
+    /// Where people join it.
+    pub page: String,
+    /// Shows the site that it is the bot asking.
+    pub key: Secret,
+}
+
 #[derive(Debug, Clone)]
 pub struct GeminiConfig {
     pub base_url: String,
@@ -89,8 +98,8 @@ pub struct Config {
     pub allowed_senders: HashSet<String>,
     /// Anyone who messages the bot gets a library, not just `allowed_senders`.
     pub open_signup: bool,
-    /// Where people who are not in are sent. Without it they get no reply.
-    pub waitlist_url: Option<String>,
+    /// Without it people who are not in get no reply.
+    pub waitlist: Option<WaitlistConfig>,
     /// Reels a day from one person who is not in `allowed_senders`.
     pub daily_limit: u32,
     /// How many people may join by themselves, `allowed_senders` not counted.
@@ -254,12 +263,19 @@ impl Config {
             }
         }
 
-        let waitlist_url = get("WAITLIST_URL");
-        if let Some(u) = &waitlist_url
-            && !url::Url::parse(u).is_ok_and(|u| u.scheme() == "https")
-        {
-            bail!("WAITLIST_URL must be an https URL");
-        }
+        let waitlist = match (get("WAITLIST_URL"), get("WAITLIST_KEY")) {
+            (None, None) => None,
+            (Some(page), Some(key)) => {
+                let url = url::Url::parse(&page).context("WAITLIST_URL is not a URL")?;
+                let local = matches!(url.host(), Some(url::Host::Ipv4(ip)) if ip.is_loopback());
+                if url.scheme() != "https" && !local {
+                    bail!("WAITLIST_URL must be an https URL");
+                }
+                let key = Secret(key);
+                Some(WaitlistConfig { page, key })
+            }
+            _ => bail!("set both WAITLIST_URL and WAITLIST_KEY, or neither"),
+        };
 
         let max_video_mb: u64 = match get("MAX_VIDEO_MB") {
             None => 100,
@@ -297,7 +313,7 @@ impl Config {
                 .into_iter()
                 .collect(),
             open_signup: flag("OPEN_SIGNUP", false)?,
-            waitlist_url,
+            waitlist,
             daily_limit: match get("DAILY_LIMIT") {
                 None => 20,
                 Some(v) => v.parse().context("DAILY_LIMIT must be a number")?,
@@ -338,7 +354,7 @@ impl Config {
             .or(self.zernio.as_ref().map(|z| &z.api_key))
     }
 
-    /// Whether this person may use the bot at all.
+    /// Whether this person is in without a place on the waitlist.
     pub fn allows(&self, sender: &str) -> bool {
         self.open_signup || self.allowed_senders.contains(sender)
     }
@@ -401,6 +417,9 @@ mod tests {
         let c = load(&[&both[..], &[("LLM_PROVIDER", " Gemini ")]].concat()).unwrap();
         assert_eq!(c.providers, [LlmProvider::Gemini]);
         assert!(load(&[("DAILY_LIMIT", "-1")]).is_err());
+        assert!(load(&[("WAITLIST_URL", "https://x.example")]).is_err());
+        let plain = [("WAITLIST_URL", "http://x.example"), ("WAITLIST_KEY", "k")];
+        assert!(load(&plain).is_err());
     }
 
     #[test]

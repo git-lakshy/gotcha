@@ -1,6 +1,6 @@
 //! Who uses the bot, and how much they saved today.
 
-use rusqlite::{OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, params};
 
 use super::{
     Db,
@@ -21,12 +21,7 @@ impl Db {
     /// Lets a person in who has not written before, unless `most` people are in.
     pub fn join(&self, sender_id: &str, now: i64, most: u32) -> anyhow::Result<Joined> {
         self.write(|tx| {
-            let known: bool = tx.query_row(
-                "SELECT EXISTS (SELECT 1 FROM people WHERE sender_id = ?1)",
-                [sender_id],
-                |r| r.get(0),
-            )?;
-            if known {
+            if is_in(tx, sender_id)? {
                 return Ok(Joined::Before);
             }
             let people: u32 = tx.query_row("SELECT count(*) FROM people", [], |r| r.get(0))?;
@@ -39,6 +34,10 @@ impl Db {
             )?;
             Ok(Joined::Now)
         })
+    }
+
+    pub fn has_joined(&self, sender_id: &str) -> anyhow::Result<bool> {
+        Ok(is_in(&self.lock(), sender_id)?)
     }
 
     /// Everyone who joined: sender id, when, and how many reels they keep.
@@ -90,6 +89,14 @@ impl Db {
         self.flush_deleted(1);
         Ok(deleted)
     }
+}
+
+fn is_in(conn: &Connection, sender_id: &str) -> rusqlite::Result<bool> {
+    conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM people WHERE sender_id = ?1)",
+        [sender_id],
+        |r| r.get(0),
+    )
 }
 
 /// Where the ids of the list a person was sent last are kept.

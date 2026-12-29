@@ -198,6 +198,7 @@ pub struct Conversation {
     pub updated_at: String,
     /// The person in it, and whether they are known to follow the account.
     pub person: String,
+    pub username: String,
     pub follows: bool,
 }
 
@@ -382,6 +383,7 @@ impl Zernio {
                 id: text(c, "/id").to_string(),
                 updated_at: text(c, "/updatedAt").to_string(),
                 person: text(c, "/participantId").to_string(),
+                username: text(c, "/participantUsername").to_string(),
                 follows: c.pointer("/instagramProfile/isFollower") == Some(&json!(true)),
             })
             .filter(|c| is_plain(&c.id) && !c.updated_at.is_empty())

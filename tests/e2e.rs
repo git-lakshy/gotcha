@@ -49,6 +49,7 @@ use reel_bot::{
         speech::{NoTranscriber, Transcriber},
     },
     types::{Category, ExtractedPlace, Extraction, ExtractionInput, ReelStatus, now},
+    waitlist::Waitlist,
 };
 
 const APP_SECRET: &str = "test-app-secret";
@@ -271,6 +272,7 @@ fn harness_on(
             .zernio
             .as_ref()
             .map(|z| Arc::new(Zernio::new(z).unwrap())),
+        waitlist: config.waitlist.as_ref().map(|w| Waitlist::new(w).unwrap()),
         fetcher: fetcher.clone(),
         routes: routes(rules()),
         fallback: rules(),
@@ -2517,6 +2519,7 @@ async fn a_reel_queued_again_waits_for_the_worker_on_it() {
 
 const ZERNIO_KEY: &str = "sk_test_0123456789";
 const WAITLIST: &str = "https://gotcha.moyst.dev/join";
+const WAITLIST_KEY: &str = "waitlist-0123456789";
 
 fn on_zernio() -> Harness {
     harness_with(
@@ -2527,6 +2530,7 @@ fn on_zernio() -> Harness {
             set(p, "OPEN_SIGNUP", "true");
             set(p, "MAX_PEOPLE", "1");
             set(p, "WAITLIST_URL", WAITLIST);
+            set(p, "WAITLIST_KEY", WAITLIST_KEY);
         },
         |e| e,
     )
@@ -2574,8 +2578,9 @@ async fn a_stranger_joins_by_writing_until_there_is_no_room() {
         h.messenger.take()
     };
     let said = say(from("777", "a1", Some("hi there"), None)).await;
+    assert!(said[0].starts_with("Hi, I'm gotcha. Share"), "{said:?}");
     assert!(
-        said[0].starts_with("Hi, I'm gotcha. First, follow @gotcha.on."),
+        said[0].ends_with("\n\nPlease don't forget to follow @gotcha.on."),
         "{said:?}"
     );
     let said = say(from("777", "a2", None, Some("best momos in delhi"))).await;
@@ -2594,7 +2599,7 @@ async fn a_stranger_joins_by_writing_until_there_is_no_room() {
 
     // One place, and it is taken.
     let said = say(from("888", "b1", None, Some("goa beach"))).await;
-    assert!(said[0].contains("gotcha.moyst.dev/join"), "{said:?}");
+    assert!(said[0].starts_with("gotcha is full for now"), "{said:?}");
     assert!(
         say(from("888", "b2", Some("hello?"), None))
             .await
@@ -2811,12 +2816,13 @@ async fn only_find_searches_and_the_rest_is_greeted() {
     for (id, text) in [("a2", "ok thanks"), ("a3", "paneer"), ("a4", "hi")] {
         let said = h.say(id, text).await;
         assert!(
-            said[0].starts_with("Hi. First, follow @gotcha.on."),
+            said[0].starts_with("Hi. Share a new reel to save it"),
             "{said:?}"
         );
-        assert!(said[0].contains("Share a new reel to save it"), "{said:?}");
+        assert_eq!(said[0].matches("follow @gotcha.on").count(), 1, "{said:?}");
         // What it suggests works.
-        let example = said[0].lines().last().unwrap();
+        let mut lines = said[0].lines();
+        let example = lines.find(|line| line.starts_with("find ")).unwrap();
         let found = h.say(&format!("{id}f"), example).await;
         assert!(found[0].starts_with("1 found for "), "{example}: {found:?}");
     }
@@ -2825,7 +2831,13 @@ async fn only_find_searches_and_the_rest_is_greeted() {
 #[tokio::test]
 async fn people_who_are_not_in_get_the_waitlist_once_a_day() {
     const STRANGER: &str = "888";
-    let h = harness_with(|p| set(p, "WAITLIST_URL", WAITLIST), |e| e);
+    let h = harness_with(
+        |p| {
+            set(p, "WAITLIST_URL", WAITLIST);
+            set(p, "WAITLIST_KEY", WAITLIST_KEY);
+        },
+        |e| e,
+    );
     let gone = json!({ "mid": "s0", "is_deleted": true });
     assert!(h.deliver(STRANGER, gone).await.is_empty());
     let said = h.deliver(STRANGER, reel("s1", "1", "momos")).await;
@@ -2912,8 +2924,14 @@ async fn shared_posts_are_ignored() {
     assert_eq!(h.total(), 0);
 }
 
-/// A bot that asks Zernio, and the server it asks.
+/// A bot that asks Zernio and the waitlist, and the server that answers for both.
 async fn asking() -> (Harness, Arc<Zernio>, MockServer) {
+    asking_with(|_| {}).await
+}
+
+async fn asking_with(
+    change: impl Fn(&mut Vec<(&'static str, String)>),
+) -> (Harness, Arc<Zernio>, MockServer) {
     let server = MockServer::start().await;
     let h = harness_with(
         |p| {
@@ -2921,7 +2939,9 @@ async fn asking() -> (Harness, Arc<Zernio>, MockServer) {
             set(p, "ZERNIO_API_KEY", ZERNIO_KEY);
             set(p, "ZERNIO_ACCOUNT_ID", "acc");
             set(p, "ZERNIO_BASE_URL", &server.uri());
-            set(p, "WAITLIST_URL", WAITLIST);
+            set(p, "WAITLIST_URL", &format!("{}/join", server.uri()));
+            set(p, "WAITLIST_KEY", WAITLIST_KEY);
+            change(p);
         },
         |e| e,
     );
@@ -2962,8 +2982,10 @@ async fn spam_from_strangers_costs_no_requests() {
         inbox::look(&h.app, &zernio).await.unwrap();
         h.app.flush_deliveries().await;
         said += h.messenger.take().len();
-        let asked = server.received_requests().await.unwrap().len();
-        assert_eq!(asked, if second == 1 { 2 } else { 1 }, "message {second}");
+        let asked = server.received_requests().await.unwrap();
+        let of_zernio = asked.iter().filter(|r| r.url.path() != "/waitlist/has");
+        let expected = if second == 1 { 2 } else { 1 };
+        assert_eq!(of_zernio.count(), expected, "message {second}");
     }
     assert_eq!(said, 1);
 }
@@ -3016,4 +3038,157 @@ async fn every_chat_that_changed_is_found_after_a_pause() {
     assert_eq!(h.messenger.take().len(), 2);
     // Once that is done, one page is enough.
     inbox::look(&h.app, &zernio).await.unwrap();
+}
+
+/// Somebody whose username is or is not on the waitlist, as the site says.
+struct Newcomer {
+    h: Harness,
+    zernio: Arc<Zernio>,
+    server: MockServer,
+    messages: Vec<Value>,
+    on_list: ResponseTemplate,
+}
+
+impl Newcomer {
+    async fn new(change: impl Fn(&mut Vec<(&'static str, String)>)) -> Self {
+        let (h, zernio, server) = asking_with(change).await;
+        Self {
+            h,
+            zernio,
+            server,
+            messages: Vec::new(),
+            on_list: Self::answer(false),
+        }
+    }
+
+    fn answer(on: bool) -> ResponseTemplate {
+        ResponseTemplate::new(200).set_body_json(json!({ "on": on }))
+    }
+
+    /// The bot looks after the chat changed at this second. Returns what it said, and how
+    /// often it asked the site.
+    async fn look(&self, second: u32) -> (Vec<String>, usize) {
+        self.server.reset().await;
+        let mut chat = chat("c1", "888", &Self::at(second));
+        chat["participantUsername"] = json!("Momo.Lover");
+        answers(
+            &self.server,
+            "/conversations",
+            200,
+            json!({ "data": [chat] }),
+        )
+        .await;
+        let newest_first: Vec<_> = self.messages.iter().rev().collect();
+        let messages = json!({ "data": newest_first });
+        answers(&self.server, "/conversations/c1/messages", 200, messages).await;
+        Mock::given(method("POST"))
+            .and(path("/waitlist/has"))
+            .and(wiremock::matchers::bearer_token(WAITLIST_KEY))
+            .and(wiremock::matchers::body_json(
+                json!({ "username": "momo.lover" }),
+            ))
+            .respond_with(self.on_list.clone())
+            .mount(&self.server)
+            .await;
+        inbox::look(&self.h.app, &self.zernio).await.unwrap();
+        self.h.app.flush_deliveries().await;
+        let asked = self.server.received_requests().await.unwrap();
+        let of_site = asked.iter().filter(|r| r.url.path() == "/waitlist/has");
+        (self.h.messenger.take(), of_site.count())
+    }
+
+    fn at(second: u32) -> String {
+        format!("2026-01-02T10:00:{second:02}.000Z")
+    }
+
+    async fn write(
+        &mut self,
+        second: u32,
+        text: Option<&str>,
+        reel: Option<&str>,
+    ) -> (Vec<String>, usize) {
+        let mut message = from("888", &format!("m{second}"), text, reel);
+        message["sentAt"] = json!(Self::at(second));
+        self.messages.push(message);
+        self.look(second).await
+    }
+
+    fn people(&self) -> usize {
+        self.h.app.db.people().unwrap().len()
+    }
+}
+
+#[tokio::test]
+async fn whoever_is_on_the_waitlist_is_let_in() {
+    let mut new = Newcomer::new(|_| {}).await;
+    let (said, _) = new.write(1, Some("hi"), None).await;
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(
+        said[0].contains("1. Follow @gotcha.on\n2. Join the waitlist with your Instagram username"),
+        "{said:?}"
+    );
+    // Once a day, also when the bot's own answer changes the chat.
+    assert_eq!(new.look(2).await, (vec![], 1));
+    assert_eq!(new.write(3, Some("hello?"), None).await, (vec![], 1));
+    assert_eq!(new.write(4, None, Some("goa beach")).await, (vec![], 1));
+    assert_eq!((new.people(), new.h.total()), (0, 0));
+
+    // One greeting, however much they wrote before.
+    new.on_list = Newcomer::answer(true);
+    let (said, _) = new.write(5, Some("hi"), None).await;
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(said[0].starts_with("Hi, I'm gotcha. Share"), "{said:?}");
+    assert!(said[0].ends_with("Please don't forget to follow @gotcha.on."));
+    assert_eq!((new.people(), new.h.total()), (1, 0));
+
+    // From here on the site is not asked.
+    let (said, asked) = new.write(6, None, Some("best momos in delhi")).await;
+    assert_eq!((said.len(), asked), (0, 0));
+    let said = new.h.work().await;
+    assert!(said[0].contains("\nFind it in food"), "{said:?}");
+    assert!(!said[0].contains("follow"), "{said:?}");
+
+    // Forgetting is not undone by the bot's own answer, only by writing again.
+    new.write(7, Some("forget me yes"), None).await;
+    assert_eq!(new.look(8).await, (vec![], 1));
+    assert_eq!((new.people(), new.h.total()), (0, 0));
+    assert_eq!(new.write(9, Some("hi"), None).await.0.len(), 1);
+    assert_eq!(new.people(), 1);
+}
+
+#[tokio::test]
+async fn being_on_the_waitlist_is_enough_for_the_first_message() {
+    let mut new = Newcomer::new(|_| {}).await;
+    new.on_list = Newcomer::answer(true);
+    let (said, _) = new.write(1, None, Some("best momos in delhi")).await;
+    assert!(said.is_empty(), "{said:?}");
+    assert_eq!(new.h.work().await.len(), 1);
+    assert_eq!(new.h.total(), 1);
+}
+
+#[tokio::test]
+async fn the_waitlist_makes_no_room_when_all_places_are_taken() {
+    let mut new = Newcomer::new(|p| set(p, "MAX_PEOPLE", "0")).await;
+    new.on_list = Newcomer::answer(true);
+    let (said, _) = new.write(1, None, Some("goa beach")).await;
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(said[0].starts_with("gotcha is full for now"), "{said:?}");
+    assert_eq!(new.write(2, Some("hi"), None).await.0.len(), 0);
+    assert_eq!((new.people(), new.h.total()), (0, 0));
+}
+
+#[tokio::test]
+async fn a_waitlist_that_does_not_answer_is_asked_again() {
+    let mut new = Newcomer::new(|_| {}).await;
+    new.on_list = ResponseTemplate::new(503);
+    assert_eq!(new.write(1, Some("hi"), None).await, (vec![], 1));
+    new.on_list = Newcomer::answer(true);
+    let (said, _) = new.look(1).await;
+    assert!(said[0].starts_with("Hi, I'm gotcha. Share"), "{said:?}");
+
+    // With a wrong key it never will, so they are told about the list.
+    let mut new = Newcomer::new(|_| {}).await;
+    new.on_list = ResponseTemplate::new(401);
+    let (said, _) = new.write(1, Some("hi"), None).await;
+    assert!(said[0].contains("Join the waitlist"), "{said:?}");
 }

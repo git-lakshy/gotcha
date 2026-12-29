@@ -17,6 +17,7 @@ use reel_bot::{
     },
     models::{build_extractor, routes::build_routes},
     types::now,
+    waitlist::Waitlist,
 };
 
 const DB_FILE: &str = "reel-bot.db";
@@ -59,6 +60,7 @@ pub(super) fn build_services(
             .map(|c| c as Arc<dyn Messenger>)
             .or(zernio.clone().map(|z| z as Arc<dyn Messenger>)),
         zernio,
+        waitlist: config.waitlist.as_ref().map(Waitlist::new).transpose()?,
         fetcher: Arc::new(Downloader::new(
             &config.media_hosts,
             config.max_video_bytes,

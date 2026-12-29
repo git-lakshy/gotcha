@@ -32,6 +32,7 @@ use crate::{
     download::Fetcher,
     instagram::{Messenger, public::LinkOpener, zernio::Zernio},
     models::{Extractor, routes::Route},
+    waitlist::Waitlist,
 };
 
 pub const LIST_PAGE: u32 = 200;
@@ -43,6 +44,7 @@ pub struct Services {
     pub messenger: Option<Arc<dyn Messenger>>,
     /// Set when messages come by way of Zernio.
     pub zernio: Option<Arc<Zernio>>,
+    pub waitlist: Option<Waitlist>,
     pub fetcher: Arc<dyn Fetcher>,
     /// Absent when links are not to be opened; they are then kept as links.
     pub opener: Option<Arc<dyn LinkOpener>>,
@@ -97,6 +99,12 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl App {
+    /// Whether this person may use the bot.
+    fn allows(&self, person: &str) -> anyhow::Result<bool> {
+        Ok(self.config.allows(person)
+            || self.services.waitlist.is_some() && self.db.has_joined(person)?)
+    }
+
     fn note_follower(&self, person: &str, follows: bool) {
         let mut followers = lock(&self.followers);
         if !follows {
@@ -164,6 +172,7 @@ impl App {
             .chain(c.workers_ai.iter().map(|w| &w.token))
             .chain(c.gemini.iter().map(|g| &g.api_key))
             .chain(c.zernio.iter().map(|z| &z.api_key))
+            .chain(c.waitlist.iter().map(|w| &w.key))
         {
             let secret = secret.expose();
             if secret.len() >= 8 {

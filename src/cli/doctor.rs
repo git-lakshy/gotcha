@@ -129,12 +129,15 @@ pub(super) async fn doctor() -> anyhow::Result<()> {
         },
     );
     report(
-        config.waitlist_url.is_some(),
+        config.waitlist.is_some(),
         "waitlist",
-        config
-            .waitlist_url
-            .as_deref()
-            .unwrap_or("WAITLIST_URL not set; people who are not in get no reply"),
+        match &config.waitlist {
+            Some(w) => format!(
+                "{}, the first {} are let in, {} reels a day each",
+                w.page, config.max_people, config.daily_limit
+            ),
+            None => "WAITLIST_URL not set; people who are not in get no reply".to_string(),
+        },
     );
     report(
         config.public_base_url.is_some(),

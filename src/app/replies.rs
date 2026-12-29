@@ -41,19 +41,19 @@ const ACCOUNT: &str = "@gotcha.on";
 
 /// What anything that is no command is answered with.
 pub fn hello(newest: Option<&Reel>, follows: bool) -> String {
-    let first = if follows {
+    let ask = if follows {
         String::new()
     } else {
-        format!("First, follow {ACCOUNT}.\n\n")
+        format!("\n\nPlease don't forget to follow {ACCOUNT}.")
     };
     match newest {
         Some(reel) => format!(
-            "Hi. {first}Share a new reel to save it, or type find and what you remember about one, like:\nfind {}",
+            "Hi. Share a new reel to save it, or type find and what you remember about one, like:\nfind {}{ask}",
             example(reel)
         ),
         None => format!(
-            "Hi, I'm gotcha. {first}Share a reel with me: I watch it, note what and where it is, and \
-             keep it for you alone. To get it back, type find and what you remember, like:\nfind {EXAMPLE}"
+            "Hi, I'm gotcha. Share a reel with me: I watch it, note what and where it is, and \
+             keep it for you alone. To get it back, type find and what you remember, like:\nfind {EXAMPLE}{ask}"
         ),
     }
 }
@@ -82,9 +82,10 @@ fn example(reel: &Reel) -> String {
     }
 }
 
-/// Said to people who are not in yet.
+/// Said to people who are not in yet. An email does not tell who is writing, so it
+/// asks for the username only.
 pub fn waitlist(url: &str, follows: bool) -> String {
-    let list = "the waitlist with your Instagram username or email";
+    let list = "the waitlist with your Instagram username, then message me again";
     let steps = if follows {
         format!("To start, join {list}:")
     } else {
@@ -95,7 +96,7 @@ pub fn waitlist(url: &str, follows: bool) -> String {
     )
 }
 
-pub const FULL: &str = "gotcha is full for now, so I can't keep this.";
+pub const FULL: &str = "gotcha is full for now, so I can't save reels for you yet.";
 
 pub const NO_WEB: &str =
     "The web page is not set up: the server needs PUBLIC_BASE_URL. Try recent instead.";

@@ -136,14 +136,15 @@ async fn require_session(
     let Some(sessions) = &app.sessions else {
         return ApiError::NotFound.into_response();
     };
-    let viewer = request
+    let session = request
         .headers()
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.strip_prefix("Bearer "))
-        .and_then(|token| sessions.verify(token, now()))
-        // Leaving the allowlist ends the session at once.
-        .filter(|(sender, _)| app.config.allows(sender))
+        .and_then(|token| sessions.verify(token, now()));
+    let viewer = session
+        // Who is no longer in has no session either.
+        .filter(|(sender, _)| app.allows(sender).unwrap_or(false))
         .map(|(sender, expires)| Viewer {
             sender: sender.into(),
             expires,

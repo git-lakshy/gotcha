@@ -581,6 +581,7 @@ mod tests {
         let services = Services {
             messenger: None,
             zernio: None,
+            waitlist: None,
             fetcher: Arc::new(Downloader::new(&config.media_hosts, 1024).unwrap()),
             opener: None,
             routes: crate::models::routes::build_routes(&config).unwrap(),

@@ -5,7 +5,10 @@ use std::{sync::Arc, time::Duration};
 
 use tokio::sync::watch;
 
-use crate::{error::StageError, instagram::zernio::Zernio};
+use crate::{
+    error::StageError,
+    instagram::zernio::{Conversation, Zernio},
+};
 
 use super::{App, blocking, incoming, stopped};
 
@@ -25,6 +28,20 @@ fn place(conversation: &str) -> String {
     format!("zernio:read:{conversation}")
 }
 
+/// Whether they are on the waitlist. `None` if that cannot be found out now.
+async fn is_waiting(app: &App, conversation: &Conversation) -> Option<bool> {
+    let Some(waitlist) = &app.services.waitlist else {
+        return Some(false);
+    };
+    match waitlist.has(&conversation.username).await {
+        Ok(on) => Some(on),
+        Err(e) => {
+            tracing::warn!(error = %app.redact(&e), "could not look at the waitlist");
+            (!e.is_transient()).then_some(false)
+        }
+    }
+}
+
 /// One look at every conversation that changed. Handling a message twice does
 /// nothing, so after a crash it is simply read again.
 pub async fn look(app: &Arc<App>, zernio: &Zernio) -> Result<(), StageError> {
@@ -42,6 +59,7 @@ pub async fn look(app: &Arc<App>, zernio: &Zernio) -> Result<(), StageError> {
         }
     };
     let mut trouble = None;
+    let mut waitlist_down = false;
     for conversation in conversations {
         let key = place(&conversation.id);
         let kept = app.db.kv_get(&key).map_err(failed)?.unwrap_or_default();
@@ -50,13 +68,29 @@ pub async fn look(app: &Arc<App>, zernio: &Zernio) -> Result<(), StageError> {
             continue;
         }
         app.note_follower(&conversation.person, conversation.follows);
-        if incoming::is_settled(app, &conversation.person).map_err(failed)? {
-            let read = format!("{} {read_to}", conversation.updated_at);
-            app.db.kv_set(&key, &read).map_err(failed)?;
+        let mut waiting = false;
+        if !app.allows(&conversation.person).map_err(failed)? {
+            // Without an answer they are left for the next look. One such wait is
+            // enough for everybody else.
+            let answer = if waitlist_down {
+                None
+            } else {
+                is_waiting(app, &conversation).await
+            };
+            let Some(on) = answer else {
+                waitlist_down = true;
+                continue;
+            };
+            waiting = on;
+        }
+        if incoming::is_settled(app, &conversation.person, waiting).map_err(failed)? {
+            // What they wrote meanwhile is not answered later on, all at once.
+            let at = &conversation.updated_at;
+            app.db.kv_set(&key, &format!("{at} {at}")).map_err(failed)?;
             continue;
         }
         let mut read_to = read_to.to_string();
-        let messages = match zernio.messages(&conversation.id).await {
+        let mut messages = match zernio.messages(&conversation.id).await {
             Ok(messages) => messages,
             // One that cannot be read must not keep the others waiting.
             Err(e) => {
@@ -68,6 +102,20 @@ pub async fn look(app: &Arc<App>, zernio: &Zernio) -> Result<(), StageError> {
                 Vec::new()
             }
         };
+        if waiting {
+            // A new message asks for a place. The bot's own answer to "forget me" does not.
+            messages.retain(|m| m.sent_at > read_to && !m.deleted);
+            if !messages.is_empty() {
+                let person = conversation.person.clone();
+                let full = blocking(app, move |app| incoming::admit(app, &person))
+                    .await
+                    .map_err(failed)?;
+                app.spawn_delivery(full.into_iter().collect());
+            }
+            if !app.allows(&conversation.person).map_err(failed)? {
+                messages.clear();
+            }
+        }
         for message in messages {
             if message.sent_at < read_to && !message.deleted {
                 continue;
@@ -92,6 +140,9 @@ pub async fn look(app: &Arc<App>, zernio: &Zernio) -> Result<(), StageError> {
     }
     if let Some(e) = trouble {
         return Err(e);
+    }
+    if waitlist_down {
+        return Ok(());
     }
     if let Some(newest) = newest.filter(|n| seen.as_ref().is_none_or(|seen| n > seen)) {
         app.db.kv_set(SEEN, &newest).map_err(failed)?;

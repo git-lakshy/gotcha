@@ -10,3 +10,4 @@ pub mod media;
 pub mod models;
 pub mod search;
 pub mod types;
+pub mod waitlist;

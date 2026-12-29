@@ -246,7 +246,7 @@ async fn settle(
     }
 
     // Sent last: a reply that fails must not affect the job.
-    if let Some((to, text)) = notify.filter(|(to, _)| app.config.allows(to)) {
+    if let Some((to, text)) = notify.filter(|(to, _)| app.allows(to).unwrap_or(false)) {
         outgoing::send_text(app, &to, &text).await;
     }
     Ok(())

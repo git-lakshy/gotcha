@@ -22,6 +22,9 @@ const MAX_CAPTION_BYTES: usize = 4000;
 const MAX_NOTE_BYTES: usize = 2000;
 const MAX_LINKS_PER_MESSAGE: usize = 10;
 
+const INVITED: &str = "invited";
+const NO_ROOM: &str = "no room";
+
 enum Who {
     Allowed,
     Stranger,
@@ -29,7 +32,7 @@ enum Who {
     Nobody,
 }
 
-fn who(app: &App, sender: &str, recipient: &str) -> Who {
+fn who(app: &App, sender: &str, recipient: &str) -> anyhow::Result<Who> {
     let account = app
         .config
         .instagram
@@ -37,17 +40,17 @@ fn who(app: &App, sender: &str, recipient: &str) -> Who {
         .and_then(|i| i.account_id.as_deref());
     if let Some(account) = account {
         if sender == account {
-            return Who::Nobody;
+            return Ok(Who::Nobody);
         }
         if recipient != account {
             if first_time(app, format!("recipient {recipient}")) {
                 tracing::warn!(recipient = ?recipient, "ignoring events for an account that is not IG_ACCOUNT_ID");
             }
-            return Who::Nobody;
+            return Ok(Who::Nobody);
         }
     }
-    if app.config.allows(sender) {
-        return Who::Allowed;
+    if app.allows(sender)? {
+        return Ok(Who::Allowed);
     }
     if first_time(app, format!("sender {sender}")) {
         // Debug formatting escapes anything odd in the id.
@@ -56,40 +59,58 @@ fn who(app: &App, sender: &str, recipient: &str) -> Who {
             "a sender who is not allowed; to allow them, add this id to ALLOWED_SENDER_IDS in .env, or set OPEN_SIGNUP=true to let everyone in, and restart"
         );
     }
-    Who::Stranger
+    Ok(Who::Stranger)
 }
 
-/// Today's.
-fn invitation(sender: &str) -> Fingerprint {
+/// What somebody who is not in was told today.
+fn told(what: &str, sender: &str) -> Fingerprint {
     let day = (now() / 86_400).to_string();
-    Fingerprint::new(&["invited", sender, &day])
+    Fingerprint::new(&[what, sender, &day])
 }
 
 /// Whether nothing this person writes today would change anything. Reading it would
-/// only use up requests, which spam must not take from everybody else.
-pub(super) fn is_settled(app: &App, sender: &str) -> anyhow::Result<bool> {
-    if app.config.allows(sender) {
+/// only use up requests, which spam must not take from everybody else. Who is `waiting`
+/// on the waitlist gets in, unless there was no room today.
+pub(super) fn is_settled(app: &App, sender: &str, waiting: bool) -> anyhow::Result<bool> {
+    if app.allows(sender)? {
         return Ok(false);
     }
-    if app.config.waitlist_url.is_none() {
+    if app.config.waitlist.is_none() {
         return Ok(lock(&app.strangers).contains(&format!("sender {sender}")));
     }
-    seen::contains(&app.db, &invitation(sender))
+    Ok(seen::contains(&app.db, &told(NO_ROOM, sender))?
+        || !waiting && seen::contains(&app.db, &told(INVITED, sender))?)
 }
 
-/// The way in for somebody who is not allowed, once a day. Without `WAITLIST_URL`
-/// they get no reply at all.
-fn invite(app: &App, sender: &str) -> anyhow::Result<Option<Outgoing>> {
-    let Some(url) = &app.config.waitlist_url else {
-        return Ok(None);
-    };
-    let print = invitation(sender);
+fn once_a_day(
+    app: &App,
+    what: &str,
+    sender: &str,
+    text: String,
+) -> anyhow::Result<Option<Outgoing>> {
+    let print = told(what, sender);
     if seen::contains(&app.db, &print)? {
         return Ok(None);
     }
     seen::insert(&app.db, &print)?;
-    let text = replies::waitlist(url, app.follows(sender));
     Ok(Some(text_to(sender, text)))
+}
+
+/// The way in for somebody who is not allowed. Without a waitlist they get no reply.
+fn invite(app: &App, sender: &str) -> anyhow::Result<Option<Outgoing>> {
+    let Some(waitlist) = &app.config.waitlist else {
+        return Ok(None);
+    };
+    let text = replies::waitlist(&waitlist.page, app.follows(sender));
+    once_a_day(app, INVITED, sender, text)
+}
+
+/// Gives somebody a place. If there is none left, returns what to tell them.
+pub(super) fn admit(app: &App, sender: &str) -> anyhow::Result<Option<Outgoing>> {
+    match app.db.join(sender, now(), app.config.max_people)? {
+        Joined::Now | Joined::Before => Ok(None),
+        Joined::Full => once_a_day(app, NO_ROOM, sender, replies::FULL.to_string()),
+    }
 }
 
 /// True once per `what`, with a ceiling so that strangers cannot grow memory.
@@ -162,7 +183,7 @@ pub fn ingest(app: &App, body: &[u8]) -> anyhow::Result<(Vec<Outgoing>, bool)> {
         if message_id.is_empty() {
             continue;
         }
-        match who(app, sender, recipient) {
+        match who(app, sender, recipient)? {
             Who::Allowed => allowed.push(event),
             // Taking a message back asks for nothing.
             Who::Stranger if !matches!(event, InboundEvent::Deleted { .. }) => {
@@ -188,15 +209,9 @@ pub fn ingest(app: &App, body: &[u8]) -> anyhow::Result<(Vec<Outgoing>, bool)> {
         {
             continue;
         }
-        if app.db.join(sender, now(), app.config.max_people)? == Joined::Full
-            && full.insert(sender.to_string())
-        {
-            if app.config.waitlist_url.is_some() {
-                replies.extend(invite(app, sender)?);
-            } else if first_time(app, format!("full {sender}")) {
-                // Said once, not to every message.
-                replies.push(text_to(sender, replies::FULL));
-            }
+        replies.extend(admit(app, sender)?);
+        if !app.db.has_joined(sender)? {
+            full.insert(sender.to_string());
         }
     }
     let events: Vec<InboundEvent> = events
